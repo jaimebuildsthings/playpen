@@ -15,8 +15,8 @@ CLAUDE_CONFIG_DIR = "/root/.claude"
 # No update checks, telemetry or error reports.
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
 DISABLE_AUTOUPDATER = "1"
-# The container is the sandbox, so Claude Code may skip its own permission
-# prompts even though it runs as root.
+# Lets `pen claude -- --dangerously-skip-permissions` work although Claude
+# Code runs as root here. Without that flag it asks before it acts.
 IS_SANDBOX = "1"
 
 # Managed settings win over user and project settings, so neither the agent
