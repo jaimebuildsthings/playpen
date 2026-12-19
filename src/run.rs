@@ -431,6 +431,12 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     } else {
         cwd.strip_prefix(&root).ok().and_then(Path::to_str).unwrap_or("")
     };
+    // The repo is mounted under its own name, so the agent's path says which
+    // project it is in.
+    let folder = match root.file_name().and_then(|name| name.to_str()) {
+        Some(name) if !opts.scratch && !name.chars().any(char::is_control) => format!("/workspace/{name}"),
+        _ => "/workspace".to_string(),
+    };
     let workspace_mount = if on_volume {
         volume_mount(&format!("{run_name}-scratch"), None, RAW_REPO, false)
     } else {
@@ -439,6 +445,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let fence_config = serde_json::json!({
         "patterns": patterns,
         "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
+        "mount": folder,
         "cwd": start_in,
         "git_work": opts.github,
         "task_command": command,
@@ -450,6 +457,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if harness.instructions.is_some() {
         let facts = briefing::Facts {
             repo: (!opts.scratch).then(|| root.file_name().and_then(|name| name.to_str()).unwrap_or("")),
+            folder: &folder,
             internet: opts.internet,
             github: github_repo.as_deref(),
             tasks: tasks::available(),
@@ -466,7 +474,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     }
     cmd.args(["--name", &run_name])
         // The file fence is the container's first process. It needs these two
-        // capabilities to mount itself at /workspace, and starts the harness
+        // capabilities to mount itself under /workspace, and starts the harness
         // with none, for good. Hiding files and keeping .git read-only is its job.
         .args(["--cap-drop=all", "--cap-add=SYS_ADMIN,SETPCAP", "--device", "/dev/fuse"])
         .args(["--security-opt=no-new-privileges", "--http-proxy=false"])

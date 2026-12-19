@@ -1,7 +1,7 @@
 # file-fence
 
 A passthrough filesystem that hides files. It serves the repo to the agent
-at `/workspace`; every file request from any program in the container goes
+at `/workspace/<repo name>`; every file request from any program in the container goes
 through it, and there is no other path to the repo.
 
 Why not just mount empty files over the secrets: a mount covers one exact
@@ -34,7 +34,8 @@ as the first process:
 file-fence run /playpen.json -- <harness command>
 ```
 
-1. Mounts itself at `/workspace`, backed by the repo at `/playpen-raw`.
+1. Mounts itself at the config's `mount` (`/workspace`, or one folder inside
+   it), backed by the repo at `/playpen-raw`.
 2. Unmounts `/playpen-raw` and keeps the only handle on it.
 3. Starts the harness with every capability dropped for good.
 

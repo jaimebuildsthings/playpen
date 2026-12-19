@@ -5,6 +5,8 @@
 pub(crate) struct Facts<'a> {
     /// The repo's folder name; none on a scratch run.
     pub(crate) repo: Option<&'a str>,
+    /// Where the repo or scratch space is in the container.
+    pub(crate) folder: &'a str,
     pub(crate) internet: bool,
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
@@ -22,8 +24,9 @@ pub(crate) fn text(facts: &Facts) -> String {
     );
     out += &match facts.repo {
         Some(repo) => format!(
-            "- **Files:** `/workspace` is the user's repo `{repo}`, live. Everything else here\n  \
-             is thrown away when the session ends, so keep work in `/workspace`.\n"
+            "- **Files:** `{folder}` is the user's repo `{repo}`, live. Everything else here\n  \
+             is thrown away when the session ends, so keep work in `{folder}`.\n",
+            folder = facts.folder
         ),
         None => "- **Files:** `/workspace` is a scratch space, not a git repo. Unless the user said\n  \
                  it is kept, it is thrown away when the session ends.\n"
@@ -106,15 +109,21 @@ mod tests {
     fn the_text_matches_the_run() {
         let plain = text(&Facts {
             repo: Some("site"),
+            folder: "/workspace/site",
             internet: false,
             github: None,
             tasks: false,
             tools: &[],
         });
-        assert!(plain.contains("repo `site`") && plain.contains("no internet") && plain.contains("read-only"));
+        assert!(
+            plain.contains("`/workspace/site` is the user's repo `site`")
+                && plain.contains("no internet")
+                && plain.contains("read-only")
+        );
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
         let full = text(&Facts {
             repo: Some("site"),
+            folder: "/workspace/site",
             internet: false,
             github: Some("me/site"),
             tasks: true,
@@ -125,6 +134,7 @@ mod tests {
         assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
         let scratch = text(&Facts {
             repo: None,
+            folder: "/workspace",
             internet: true,
             github: None,
             tasks: false,
