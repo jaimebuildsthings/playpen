@@ -16,7 +16,7 @@ pub(crate) fn model_vars(
     provider: &Provider,
     model: &str,
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 10] {
+) -> [(&'static str, serde_json::Value); 11] {
     use serde_json::json;
     [
         ("packages", json!(packages)),
@@ -31,6 +31,7 @@ pub(crate) fn model_vars(
         ("api", json!(provider.api)),
         ("thinking", json!(provider.thinking)),
         ("context_window", json!(provider.context_window)),
+        ("context_tokens", json!(provider.context_window.to_string())),
         ("input", json!(provider.input)),
     ]
 }
@@ -149,15 +150,16 @@ mod tests {
         let local = claude_settings("ollama", "qwen3.8:27b");
         assert_eq!(local["env"]["ANTHROPIC_BASE_URL"], "http://gateway.playpen:8080");
         assert_eq!(local["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "qwen3.8:27b");
+        assert_eq!(local["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "64000");
         let openrouter = claude_settings("openrouter", "x/y");
         assert_eq!(
             openrouter["env"]["ANTHROPIC_BASE_URL"],
             "http://gateway.playpen:8080/api"
         );
-        let subscription = claude_settings("anthropic", "default");
-        assert_eq!(subscription["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "playpen-gateway");
-        assert!(subscription["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
-        assert_eq!(subscription["model"], "default");
+        let subscription = claude_settings("anthropic", "sonnet");
+        assert_eq!(subscription["env"]["ANTHROPIC_AUTH_TOKEN"], "playpen-gateway");
+        assert!(subscription["env"].get("ANTHROPIC_MODEL").is_none());
+        assert_eq!(subscription["model"], "sonnet");
     }
 
     #[test]
@@ -171,17 +173,19 @@ mod tests {
         assert_eq!(ollama["models"][0]["reasoning"], true);
         assert_eq!(ollama["models"][0]["contextWindow"], 64000);
         let settings = &files["/root/.pi/agent/settings.json"];
-        assert_eq!(settings["defaultProjectTrust"], "never");
+        assert_eq!(settings["defaultProjectTrust"], "always");
         assert_eq!(settings["defaultModel"], "qwen3.8:27b");
         assert_eq!(settings["defaultProvider"], "ollama");
     }
 
     #[test]
-    fn pi_openrouter_config_has_no_key_or_models() {
+    fn pi_openrouter_config_has_no_key_and_names_the_model() {
         let files = pi_config("openrouter", "x/y");
         let openrouter = &files["/root/.pi/agent/models.json"]["providers"]["openrouter"];
         assert_eq!(openrouter["apiKey"], "playpen-gateway");
         assert_eq!(openrouter["baseUrl"], "http://gateway.playpen:8080/api/v1");
-        assert!(openrouter.get("models").is_none());
+        // Without this Pi quietly uses another model when it does not know the ID.
+        assert_eq!(openrouter["models"][0]["id"], "x/y");
+        assert_eq!(openrouter["models"].as_array().unwrap().len(), 1);
     }
 }

@@ -38,6 +38,9 @@ pub(crate) struct Provider {
     pub(crate) input: Vec<String>,
     pub(crate) auth_header: Option<String>,
     pub(crate) auth_format: Option<String>,
+    /// Values the gateway adds to comma-separated request headers.
+    #[serde(default)]
+    pub(crate) append: BTreeMap<String, String>,
     pub(crate) health: Option<String>,
     pub(crate) health_hint: Option<String>,
 }
@@ -87,7 +90,13 @@ pub(crate) fn read_key(name: &str, conf: &Conf) -> Res<String> {
             config_file().display()
         ));
     };
-    let out = Command::new("op")
+    let mut op = Command::new("op");
+    // macOS can stop `op` reading the 1Password app's settings, and it then
+    // reports the app integration as off. Saying it is on skips that read.
+    if std::env::var_os("OP_BIOMETRIC_UNLOCK_ENABLED").is_none() {
+        op.env("OP_BIOMETRIC_UNLOCK_ENABLED", "true");
+    }
+    let out = op
         .args(["read", "--no-newline", reference])
         .stderr(Stdio::inherit())
         .output()

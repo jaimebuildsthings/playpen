@@ -19,6 +19,14 @@ fn split_comment(line: &str) -> (&str, &str) {
     }
 }
 
+/// A value without the quotes around it, if it has them: 1Password copies
+/// secret references as `"op://..."`.
+fn unquote(value: &str) -> &str {
+    let value = value.trim();
+    let inner = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
+    inner.map_or(value, str::trim)
+}
+
 /// `name = value` lines. `#` starts a comment, on its own line or after a
 /// value. Anything unclear is an error, because a setting that is silently
 /// ignored could leave a repo unprotected.
@@ -32,7 +40,7 @@ fn parse_config(text: &str, path: &Path) -> Res<Conf> {
         let bad = |why: &str| fail!("{}, line {}: {why}", path.display(), number + 1);
         let (key, value) = line.split_once('=').ok_or_else(|| bad("expected `name = value`"))?;
         if values
-            .insert(key.trim().to_string(), value.trim().to_string())
+            .insert(key.trim().to_string(), unquote(value).to_string())
             .is_some()
         {
             return Err(bad("this setting is given twice"));
@@ -80,6 +88,7 @@ fn edited(text: &str, key: &str, value: Option<&str>) -> String {
 /// Set or remove one setting in the config file. Nothing is written unless
 /// the whole file is still valid afterwards.
 pub(crate) fn change_config(key: &str, value: Option<&str>, providers: &Providers) -> Res<()> {
+    let value = value.map(unquote);
     let path = config_file();
     let text = read_config(&path)?;
     let new = edited(&text, key, value);
@@ -192,6 +201,18 @@ mod tests {
         assert_eq!(edited(text, "root", None), "# mine\nharness = pi\n");
         assert_eq!(edited("a = 1\na = 2\n", "a", Some("3")), "a = 3\n");
         assert_eq!(edited("", "a", Some("1")), "a = 1\n");
+    }
+
+    #[test]
+    fn quotes_around_a_value_are_dropped() {
+        let conf = parse_config(
+            "a.key = \"op://Personal/Claude Code/credential\"\n",
+            Path::new("config"),
+        )
+        .unwrap();
+        assert_eq!(conf["a.key"], "op://Personal/Claude Code/credential");
+        assert_eq!(unquote("\"\""), "");
+        assert_eq!(unquote("\""), "\"");
     }
 
     #[test]

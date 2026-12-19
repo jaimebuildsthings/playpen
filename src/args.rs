@@ -1,4 +1,4 @@
-//! The command line. Harness and cloud provider names come from files, so
+//! The command line. Harness and provider names come from files, so
 //! the commands are built at run time.
 
 use crate::paths::config_file;
@@ -38,16 +38,20 @@ pub(crate) enum Cli {
 }
 
 /// The arguments `pen` and `pen scratch` share.
-fn run_args(harnesses: &[String], cloud: &[String], local: &str) -> Vec<Arg> {
+fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg> {
     let flag = |name: &'static str, help: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(help);
-    let providers = cloud.iter().map(|name| {
+    let flags = providers.iter().map(|name| {
         Arg::new(name)
             .long(name)
             .value_name("MODEL")
             .num_args(0..=1)
             .value_parser(NonEmptyStringValueParser::new())
-            .conflicts_with_all(cloud.iter().filter(|other| *other != name))
-            .help(format!("Use {name} instead of local {local}"))
+            .conflicts_with_all(providers.iter().filter(|other| *other != name))
+            .help(if name == local {
+                format!("Use local {local} (the default), to name a model")
+            } else {
+                format!("Use {name} instead of local {local}")
+            })
     });
     let harness = Arg::new("harness")
         .value_name("HARNESS")
@@ -60,7 +64,7 @@ fn run_args(harnesses: &[String], cloud: &[String], local: &str) -> Vec<Arg> {
         .allow_hyphen_values(true)
         .help("Passed to the harness as they are");
     std::iter::once(harness)
-        .chain(providers)
+        .chain(flags)
         .chain([
             flag("internet", "Allow public internet access for this run"),
             flag("rebuild", "Rebuild the images first"),
@@ -70,8 +74,8 @@ fn run_args(harnesses: &[String], cloud: &[String], local: &str) -> Vec<Arg> {
         .collect()
 }
 
-fn command(harnesses: &[String], cloud: &[String], local: &str) -> Command {
-    let run = run_args(harnesses, cloud, local);
+fn command(harnesses: &[String], providers: &[String], local: &str) -> Command {
+    let run = run_args(harnesses, providers, local);
     let persist = Arg::new("persist")
         .long("persist")
         .value_name("FOLDER")
@@ -134,8 +138,10 @@ fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn run_opts(matches: &ArgMatches, harnesses: &[String], cloud: &[String]) -> Opts {
-    let provider = cloud.iter().find(|name| matches.value_source(name.as_str()).is_some());
+fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) -> Opts {
+    let provider = providers
+        .iter()
+        .find(|name| matches.value_source(name.as_str()).is_some());
     let mut opts = Opts {
         harness: matches.get_one::<String>("harness").cloned(),
         provider: provider.cloned(),
@@ -154,11 +160,16 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], cloud: &[String]) -> Opt
 }
 
 /// Parse the command line (without the program name). `harnesses` and
-/// `cloud` are the known harness and cloud provider names, `local` the
+/// `providers` are the known harness and provider names, `local` the
 /// default provider. A request for help comes back as an error to print.
-pub(crate) fn parse(argv: &[String], harnesses: &[String], cloud: &[String], local: &str) -> Result<Cli, clap::Error> {
+pub(crate) fn parse(
+    argv: &[String],
+    harnesses: &[String],
+    providers: &[String],
+    local: &str,
+) -> Result<Cli, clap::Error> {
     let line = std::iter::once("pen").chain(argv.iter().map(String::as_str));
-    let matches = command(harnesses, cloud, local).try_get_matches_from(line)?;
+    let matches = command(harnesses, providers, local).try_get_matches_from(line)?;
     Ok(match matches.subcommand() {
         Some(("build", sub)) => Cli::Build(strings(sub, "harness")),
         Some(("hide", sub)) => Cli::Hide {
@@ -174,9 +185,9 @@ pub(crate) fn parse(argv: &[String], harnesses: &[String], cloud: &[String], loc
         Some(("scratch", sub)) => Cli::Run(Opts {
             scratch: true,
             persist: sub.get_one::<String>("persist").cloned(),
-            ..run_opts(sub, harnesses, cloud)
+            ..run_opts(sub, harnesses, providers)
         }),
-        _ => Cli::Run(run_opts(&matches, harnesses, cloud)),
+        _ => Cli::Run(run_opts(&matches, harnesses, providers)),
     })
 }
 
@@ -186,7 +197,12 @@ mod tests {
 
     fn cli(args: &[&str]) -> Result<Cli, clap::Error> {
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        parse(&argv, &["pi".to_string()], &["openrouter".to_string()], "ollama")
+        parse(
+            &argv,
+            &["pi".to_string()],
+            &["ollama".to_string(), "openrouter".to_string()],
+            "ollama",
+        )
     }
 
     fn run(args: &[&str]) -> Opts {
@@ -219,6 +235,14 @@ mod tests {
         let opts = run(&["--openrouter", "pi"]);
         assert!(opts.model.is_none());
         assert_eq!(opts.provider.as_deref(), Some("openrouter"));
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn the_local_provider_takes_a_model_too() {
+        let opts = run(&["--ollama", "qwen3:14b", "pi"]);
+        assert_eq!(opts.provider.as_deref(), Some("ollama"));
+        assert_eq!(opts.model.as_deref(), Some("qwen3:14b"));
         assert_eq!(opts.harness.as_deref(), Some("pi"));
     }
 
@@ -271,7 +295,8 @@ mod tests {
             &["--no-sandbox"][..],
             &["nope"],
             &["pi", "extra"],
-            &["--ollama"],
+            &["--ollama", "--openrouter"],
+            &["--gemini"],
             &["--openrouter", "--openrouter"],
             &["--openrouter="],
             &["--persist=/x"],

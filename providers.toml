@@ -15,6 +15,7 @@
 #   default_model   used when no model is given
 #   context_window, input   model details for harness config (optional)
 #   auth_header, auth_format   header the gateway sets with the key (cloud)
+#   append          values the gateway adds to comma-separated request headers
 #   health, health_hint   host:port on this Mac that must answer before
 #                   launch, and what to say when it doesn't (optional)
 
@@ -46,6 +47,7 @@ base_path = "/api/v1"
 api = "openai-completions"
 thinking = "openrouter"
 default_model = "openrouter/auto"
+input = ["text", "image"]
 auth_header = "Authorization"
 auth_format = "Bearer {}"
 
@@ -60,9 +62,11 @@ paths = ["/v1/messages"]
 base_path = "/v1"
 api = "anthropic-messages"
 thinking = "anthropic"
-# Claude Code's own choice for the account; or opus, sonnet, a model ID.
-default_model = "default"
+# A Claude Code alias (sonnet, opus, fable, haiku) or a model ID.
+default_model = "sonnet"
 context_window = 200000
 input = ["text", "image"]
 auth_header = "Authorization"
 auth_format = "Bearer {}"
+# Marks the request as a subscription login; the API refuses the token without it.
+append = { "anthropic-beta" = "oauth-2025-04-20" }

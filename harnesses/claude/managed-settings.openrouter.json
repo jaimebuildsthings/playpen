@@ -6,7 +6,8 @@
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "{{model}}",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "{{model}}",
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "{{model}}",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "{{model}}"
+    "CLAUDE_CODE_SUBAGENT_MODEL": "{{model}}",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "{{context_tokens}}"
   },
   "permissions": {
     "defaultMode": "bypassPermissions"

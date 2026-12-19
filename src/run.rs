@@ -306,6 +306,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             "paths": provider.paths,
             "auth_header": provider.auth_header,
             "auth_format": provider.auth_format,
+            "append": provider.append,
         },
         "key": key,
         "internet": opts.internet,
@@ -403,5 +404,15 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
     let planted: Vec<String> = after.difference(&nested_before).cloned().collect();
     warn_planted(&planted);
-    Ok(status.and_then(|s| s.code()).unwrap_or(130))
+    let code = status.and_then(|s| s.code()).unwrap_or(130);
+    // An agent that dies leaves no message of its own.
+    match code {
+        0 | 130 => {}
+        137 => eprintln!(
+            "playpen: the agent was killed (exit 137). This is usually the Podman machine running out of memory; \
+             give it more with `podman machine set --memory <MiB> {conn}` while it is stopped."
+        ),
+        code => eprintln!("playpen: the agent exited with status {code}."),
+    }
+    Ok(code)
 }

@@ -2,6 +2,6 @@
   "defaultProvider": "{{provider}}",
   "defaultModel": "{{model}}",
   "defaultThinkingLevel": "medium",
-  "defaultProjectTrust": "never",
+  "defaultProjectTrust": "always",
   "packages": "{{packages}}"
 }

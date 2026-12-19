@@ -45,6 +45,7 @@ files are filled in as plain text.
 {{api}}             the provider's `api`
 {{thinking}}        the provider's `thinking`
 {{context_window}}  a number
+{{context_tokens}}  the same, as text
 {{input}}           a list, such as ["text", "image"]
 {{packages}}        a list: the `<name>.packages` setting
 {{proxy_url}}       the gateway's proxy, which answers only with --internet

@@ -40,13 +40,9 @@ fn hex(bytes: &[u8]) -> String {
 
 fn dispatch(argv: &[String]) -> Res<i32> {
     let providers = providers::load_providers()?;
-    let cloud: Vec<String> = providers
-        .providers
-        .iter()
-        .filter(|(_, p)| p.cloud)
-        .map(|(name, _)| name.clone())
-        .collect();
-    let cli = match args::parse(argv, &harness::harness_names(), &cloud, &providers.default) {
+    // Every provider gets a `--<name> [MODEL]` flag.
+    let names: Vec<String> = providers.providers.keys().cloned().collect();
+    let cli = match args::parse(argv, &harness::harness_names(), &names, &providers.default) {
         Ok(cli) => cli,
         // Help, or a mistake on the command line: clap words both.
         Err(error) => {

@@ -3,6 +3,7 @@
 
 use crate::http::{is_token, parse_port, path_allowed};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 #[derive(Deserialize)]
@@ -25,6 +26,9 @@ pub(crate) struct Route {
     pub(crate) paths: Vec<String>,
     pub(crate) auth_header: Option<String>,
     pub(crate) auth_format: Option<String>,
+    /// Values the gateway adds to comma-separated request headers, by header.
+    #[serde(default)]
+    pub(crate) append: BTreeMap<String, String>,
 }
 
 /// Where the provider is, parsed from `Route::upstream`.
@@ -114,6 +118,11 @@ pub(crate) fn validate(config: &Config) -> Result<Upstream, String> {
         }
         _ => return Err("auth_header and auth_format go together".to_string()),
     }
+    for (header, value) in &route.append {
+        if !is_token(header) || value.is_empty() || value.contains(',') || !clean(value) {
+            return Err(format!("bad appended header {header:?}"));
+        }
+    }
     Ok(upstream)
 }
 
@@ -128,6 +137,7 @@ impl Config {
                 paths: vec!["/v1/".to_string()],
                 auth_header: Some("Authorization".to_string()),
                 auth_format: Some("Bearer {}".to_string()),
+                append: BTreeMap::new(),
             },
             key: Some("REAL-KEY".to_string()),
             internet,
@@ -152,6 +162,13 @@ mod tests {
         assert!(serde_json::from_str::<Config>(&full).is_ok());
         let extra = format!(r#"{{{route},"key":null,"internets":true}}"#);
         assert!(serde_json::from_str::<Config>(&extra).is_err());
+        let appended = full.replace(
+            r#""auth_format":null"#,
+            r#""auth_format":null,"append":{"anthropic-beta":"oauth-2025-04-20"}"#,
+        );
+        assert!(serde_json::from_str::<Config>(&appended).is_ok_and(|c| validate(&c).is_ok()));
+        let bad = appended.replace("oauth-2025-04-20", "a,b");
+        assert!(serde_json::from_str::<Config>(&bad).is_ok_and(|c| validate(&c).is_err()));
         let nested = r#"{"route":{"name":"x","upstream":"http://h:1","paths":["/v1/"],"path":"/"},"key":null}"#;
         assert!(serde_json::from_str::<Config>(nested).is_err());
     }

@@ -7,10 +7,11 @@
 Needs Rust, git, Podman, Ollama for local models, and the 1Password CLI
 (`op`) for cloud providers.
 
-Give it its own Podman machine, sharing only the folder your repos are in:
+Give it its own Podman machine, sharing only the folder your repos are in,
+with more than the default 2 GiB of memory (agents get killed in that):
 
 ```sh
-podman machine init playpen --volume $HOME/Code:$HOME/Code
+podman machine init playpen --memory 8192 --volume $HOME/Code:$HOME/Code
 podman machine start playpen
 ```
 
@@ -30,6 +31,7 @@ from here.
 pen                             # default harness, local Ollama, no internet
 pen pi                          # name the harness
 pen --openrouter [model]        # use OpenRouter instead of Ollama
+pen --ollama <model>            # local Ollama with another model
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run

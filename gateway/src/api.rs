@@ -144,6 +144,9 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
     if let (Some((header, format)), Some(key)) = (auth, &state.config.key) {
         headers.push((header.to_string(), format.replace("{}", key)));
     }
+    for (name, value) in &route.append {
+        append_header(&mut headers, name, value);
+    }
     let request = build_head(&head.method, &head.target, &headers);
 
     let unreachable = |error: String| {
@@ -173,5 +176,48 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
     } else {
         eprintln!("ALLOW api {} {path}", head.method);
         exchange(&mut client, upstream, &request, rest, length).await;
+    }
+}
+
+/// Add `value` to the comma-separated header `name`, keeping what the client
+/// sent in it.
+fn append_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    let mut items: Vec<String> = Vec::new();
+    headers.retain(|(header, sent)| {
+        let same = header.eq_ignore_ascii_case(name);
+        if same {
+            items.extend(
+                sent.split(',')
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty()),
+            );
+        }
+        !same
+    });
+    if !items.iter().any(|item| item == value) {
+        items.push(value.to_string());
+    }
+    headers.push((name.to_string(), items.join(",")));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_header;
+
+    #[test]
+    fn a_value_is_added_to_what_the_client_sent() {
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let mut headers = vec![
+            pair("Anthropic-Beta", "a, b"),
+            pair("X", "1"),
+            pair("anthropic-beta", "c"),
+        ];
+        append_header(&mut headers, "anthropic-beta", "oauth");
+        assert_eq!(headers, [pair("X", "1"), pair("anthropic-beta", "a,b,c,oauth")]);
+        append_header(&mut headers, "anthropic-beta", "oauth");
+        assert_eq!(headers[1].1, "a,b,c,oauth");
+        let mut none = vec![];
+        append_header(&mut none, "anthropic-beta", "oauth");
+        assert_eq!(none, [pair("anthropic-beta", "oauth")]);
     }
 }
