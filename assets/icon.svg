@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#303B60"/>
+      <stop offset="1" stop-color="#161C30"/>
+    </linearGradient>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC857"/>
+      <stop offset="1" stop-color="#EE8F2F"/>
+    </linearGradient>
+    <linearGradient id="bot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B4FBE0"/>
+      <stop offset="1" stop-color="#3ECF9B"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+
+    <!-- the agent: a little bot peeking over the wall -->
+    <line x1="512" y1="300" x2="512" y2="228" stroke="#3ECF9B" stroke-width="18" stroke-linecap="round"/>
+    <circle cx="512" cy="214" r="30" fill="#FFC857"/>
+    <rect x="296" y="288" width="432" height="420" rx="112" fill="url(#bot)"/>
+    <circle cx="424" cy="458" r="74" fill="#FFFFFF"/>
+    <circle cx="600" cy="458" r="74" fill="#FFFFFF"/>
+    <circle cx="446" cy="440" r="34" fill="#161C30"/>
+    <circle cx="622" cy="440" r="34" fill="#161C30"/>
+    <circle cx="458" cy="428" r="11" fill="#FFFFFF"/>
+    <circle cx="634" cy="428" r="11" fill="#FFFFFF"/>
+
+    <!-- the pen wall -->
+    <rect x="100" y="600" width="824" height="324" fill="url(#wall)"/>
+    <rect x="100" y="600" width="824" height="42" fill="#FFE2A0"/>
+    <g stroke="#C97A22" stroke-width="10">
+      <line x1="237" y1="642" x2="237" y2="924"/>
+      <line x1="374" y1="642" x2="374" y2="924"/>
+      <line x1="512" y1="642" x2="512" y2="924"/>
+      <line x1="650" y1="642" x2="650" y2="924"/>
+      <line x1="787" y1="642" x2="787" y2="924"/>
+    </g>
+
+    <!-- its hands on the top of the wall -->
+    <rect x="232" y="560" width="112" height="100" rx="42" fill="url(#bot)"/>
+    <rect x="680" y="560" width="112" height="100" rx="42" fill="url(#bot)"/>
+  </g>
+</svg>
