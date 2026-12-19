@@ -18,17 +18,17 @@ from here.
 ## Usage
 
 ```sh
-pen                         # default harness, local Ollama, no internet
-pen pi                      # name the harness
-pen --openrouter [model]    # use OpenRouter instead of Ollama
-pen --internet              # allow the public internet for this run
-pen pi -- --continue        # arguments after -- go to the harness
-pen --shell                 # bash in the same sandbox
-pen scratch                 # no repo, from any folder; nothing is kept
-pen scratch --persist=~/notes     # same, working in that folder
-pen build                   # rebuild the images (updates the harness)
-pen hide [--global] '*.tfvars'   # hide more files, here or everywhere
-pen hidden                  # show what is hidden in this repo
+pen                             # default harness, local Ollama, no internet
+pen pi                          # name the harness
+pen --openrouter [model]        # use OpenRouter instead of Ollama
+pen --internet                  # allow the public internet for this run
+pen pi -- --continue            # arguments after -- go to the harness
+pen --shell                     # bash in the same sandbox
+pen scratch                     # no repo, from any folder; nothing is kept
+pen scratch --persist=~/notes   # same, working in that folder
+pen build                       # rebuild the images (updates the harness)
+pen hide [--global] '*.tfvars'  # hide more files, here or everywhere
+pen hidden                      # show what is hidden in this repo
 ```
 
 ## Config
@@ -36,14 +36,14 @@ pen hidden                  # show what is hidden in this repo
 `~/.config/playpen/config`, all optional:
 
 ```
-root = ~/Code                          # only open repos under this folder
-protect = ~/Code/dotfiles, ~/Code/x    # never open these repos
-harness = pi                           # harness for plain `pen`
-connection = agent                     # Podman connection
+root = ~/Code                                # only open repos under this folder
+protect = ~/Code/dotfiles, ~/Code/x          # never open these repos
+harness = pi                                 # harness for plain `pen`
+connection = agent                           # Podman connection
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
-openrouter.key = op://vault/item/field # needed for --openrouter
-pi.packages = npm:pi-subagents, npm:pi-lens   # Pi packages, built into the image
+openrouter.key = op://vault/item/field       # needed for --openrouter
+pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
