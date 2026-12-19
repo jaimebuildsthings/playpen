@@ -16,11 +16,12 @@ pub(crate) fn model_vars(
     provider: &Provider,
     model: &str,
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 9] {
+) -> [(&'static str, serde_json::Value); 10] {
     use serde_json::json;
     [
         ("packages", json!(packages)),
         ("proxy_url", json!(format!("http://{GATEWAY_HOST}:{PROXY_PORT}"))),
+        ("gateway_url", json!(format!("http://{GATEWAY_HOST}:{API_PORT}"))),
         ("provider", json!(provider_name)),
         ("model", json!(model)),
         (
@@ -133,6 +134,30 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
+        let providers = load_providers().unwrap();
+        let vars = model_vars(provider, &providers.providers[provider], model, &[]);
+        let harness = load_harness("claude").unwrap();
+        assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
+        serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn claude_config_points_only_at_the_gateway() {
+        let local = claude_settings("ollama", "qwen3.8:27b");
+        assert_eq!(local["env"]["ANTHROPIC_BASE_URL"], "http://gateway.playpen:8080");
+        assert_eq!(local["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "qwen3.8:27b");
+        let openrouter = claude_settings("openrouter", "x/y");
+        assert_eq!(
+            openrouter["env"]["ANTHROPIC_BASE_URL"],
+            "http://gateway.playpen:8080/api"
+        );
+        let subscription = claude_settings("anthropic", "default");
+        assert_eq!(subscription["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "playpen-gateway");
+        assert!(subscription["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
+        assert_eq!(subscription["model"], "default");
     }
 
     #[test]

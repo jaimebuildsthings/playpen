@@ -1,10 +1,11 @@
-//! The `build`, `hide` and `hidden` subcommands.
+//! The `build`, `config`, `hide` and `hidden` subcommands.
 
 use crate::config::{self, Conf};
 use crate::error::{fail, Fail, Res};
 use crate::images::ensure_images;
-use crate::paths::config_dir;
+use crate::paths::{config_dir, config_file};
 use crate::podman::check_machine;
+use crate::providers::Providers;
 use crate::repo::{find_hidden, find_repo, ignored_but_visible, pattern_files, print_hidden, print_ignored};
 use crate::secrets;
 use std::fs;
@@ -60,5 +61,31 @@ pub(crate) fn cmd_hidden(conf: &Conf) -> Res<i32> {
     let (hidden, notes, _) = find_hidden(&root)?;
     print_hidden(&hidden, &notes);
     print_ignored(&ignored_but_visible(&root, &hidden), usize::MAX);
+    Ok(0)
+}
+
+/// `pen config [KEY [VALUE]]`, `pen config --unset KEY`: show or change settings.
+pub(crate) fn cmd_config(key: Option<&str>, value: Option<&str>, unset: bool, providers: &Providers) -> Res<i32> {
+    let file = config_file();
+    match (key, value) {
+        (Some(key), _) if value.is_some() || unset => {
+            config::change_config(key, value.map(str::trim), providers)?;
+            let done = if unset { "removed from" } else { "set in" };
+            eprintln!("playpen: {key} {done} {}", file.display());
+        }
+        (Some(key), _) => match config::load_config()?.get(key) {
+            Some(value) => println!("{value}"),
+            None => return Err(fail!("`{key}` is not set in {}.", file.display())),
+        },
+        (None, _) => {
+            let conf = config::load_config()?;
+            if conf.is_empty() {
+                eprintln!("playpen: no settings in {}", file.display());
+            }
+            for (key, value) in &conf {
+                println!("{key} = {value}");
+            }
+        }
+    }
     Ok(0)
 }

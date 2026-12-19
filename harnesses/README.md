@@ -41,6 +41,7 @@ files are filled in as plain text.
 {{provider}}        provider name, such as ollama
 {{model}}           model ID
 {{base_url}}        API base URL at the gateway
+{{gateway_url}}     the gateway itself, without the provider's base path
 {{api}}             the provider's `api`
 {{thinking}}        the provider's `thinking`
 {{context_window}}  a number

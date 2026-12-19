@@ -6,28 +6,26 @@ use crate::paths::{config_file, expand, real};
 use crate::providers::Providers;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The settings in the config file, by name.
 pub(crate) type Conf = BTreeMap<String, String>;
 
-/// `    let single = conf.get("root").map(String::as_str); = value` lines from the config file. `#` starts a comment, on its
-/// own line or after a value. Anything unclear is an error, because a
-/// setting that is silently ignored could leave a repo unprotected.
-pub(crate) fn load_config() -> Res<Conf> {
-    let path = config_file();
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(fail!("Cannot read {}: {e}", path.display())),
-    };
+/// A line's content and its trailing ` # comment`, if it has one.
+fn split_comment(line: &str) -> (&str, &str) {
+    match line.find(" #").or_else(|| line.find("\t#")) {
+        Some(at) => line.split_at(at),
+        None => (line, ""),
+    }
+}
+
+/// `name = value` lines. `#` starts a comment, on its own line or after a
+/// value. Anything unclear is an error, because a setting that is silently
+/// ignored could leave a repo unprotected.
+fn parse_config(text: &str, path: &Path) -> Res<Conf> {
     let mut values = BTreeMap::new();
     for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        let line = match line.find(" #").or_else(|| line.find("\t#")) {
-            Some(comment) => &line[..comment],
-            None => line,
-        }
-        .trim();
+        let line = split_comment(line).0.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -41,6 +39,61 @@ pub(crate) fn load_config() -> Res<Conf> {
         }
     }
     Ok(values)
+}
+
+/// The config file's text; empty when there is no file.
+fn read_config(path: &Path) -> Res<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(fail!("Cannot read {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn load_config() -> Res<Conf> {
+    let path = config_file();
+    parse_config(&read_config(&path)?, &path)
+}
+
+/// The config text with `key` set to `value`, or removed when there is no
+/// value. Other lines and comments are kept.
+fn edited(text: &str, key: &str, value: Option<&str>) -> String {
+    let mut found = false;
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let (content, comment) = split_comment(line);
+        let content = content.trim();
+        let is_key = !content.starts_with('#') && content.split_once('=').is_some_and(|(name, _)| name.trim() == key);
+        match (is_key, value) {
+            (false, _) => lines.push(line.to_string()),
+            (true, Some(value)) if !found => lines.push(format!("{key} = {value}{comment}")),
+            (true, _) => {} // removed, or a second line for the same setting
+        }
+        found |= is_key;
+    }
+    if let (false, Some(value)) = (found, value) {
+        lines.push(format!("{key} = {value}"));
+    }
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// Set or remove one setting in the config file. Nothing is written unless
+/// the whole file is still valid afterwards.
+pub(crate) fn change_config(key: &str, value: Option<&str>, providers: &Providers) -> Res<()> {
+    let path = config_file();
+    let text = read_config(&path)?;
+    let new = edited(&text, key, value);
+    let conf = parse_config(&new, &path)?;
+    if conf.get(key).map(String::as_str) != value {
+        return Err(match value {
+            Some(value) => fail!("`{value}` can't be stored as a config value."),
+            None => fail!("`{key}` could not be removed from {}.", path.display()),
+        });
+    }
+    check_config(&conf, providers)?;
+    fs::create_dir_all(path.parent().expect("the config file is always inside a folder"))
+        .and_then(|_| fs::write(&path, new))
+        .map_err(|e| fail!("Cannot write {}: {e}", path.display()))
 }
 
 /// Refuse settings that would not do what they appear to.
@@ -62,11 +115,9 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
     for harness in harness_names() {
         packages(conf, &harness)?;
     }
-    let single = ["root", "scratch"]
-        .into_iter()
-        .filter_map(|key| conf.get(key).map(String::as_str));
+    let root = conf.get("root").map(String::as_str);
     let protect = conf.get("protect").map(String::as_str).unwrap_or("");
-    for folder in single
+    for folder in root
         .into_iter()
         .chain(protect.split(','))
         .map(str::trim)
@@ -121,4 +172,31 @@ pub(crate) fn packages(conf: &Conf, harness: &str) -> Res<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_changed_in_place_and_the_rest_is_kept() {
+        let text = "# mine\nroot = ~/Code   # repos\nharness = pi\n";
+        assert_eq!(
+            edited(text, "root", Some("/srv")),
+            "# mine\nroot = /srv # repos\nharness = pi\n"
+        );
+        assert_eq!(
+            edited(text, "connection", Some("vm")),
+            format!("{text}connection = vm\n")
+        );
+        assert_eq!(edited(text, "root", None), "# mine\nharness = pi\n");
+        assert_eq!(edited("a = 1\na = 2\n", "a", Some("3")), "a = 3\n");
+        assert_eq!(edited("", "a", Some("1")), "a = 1\n");
+    }
+
+    #[test]
+    fn a_comment_marker_in_a_value_does_not_survive() {
+        let conf = parse_config(&edited("", "root", Some("/a #b")), Path::new("config")).unwrap();
+        assert_ne!(conf["root"], "/a #b");
+    }
 }

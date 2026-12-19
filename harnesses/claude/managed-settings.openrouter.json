@@ -1,0 +1,15 @@
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "{{gateway_url}}/api",
+    "ANTHROPIC_AUTH_TOKEN": "playpen-gateway",
+    "ANTHROPIC_MODEL": "{{model}}",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "{{model}}",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "{{model}}",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "{{model}}",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "{{model}}"
+  },
+  "permissions": {
+    "defaultMode": "bypassPermissions"
+  },
+  "skipDangerousModePermissionPrompt": true
+}

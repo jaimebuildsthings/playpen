@@ -1,0 +1,11 @@
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "{{gateway_url}}",
+    "CLAUDE_CODE_OAUTH_TOKEN": "playpen-gateway"
+  },
+  "model": "{{model}}",
+  "permissions": {
+    "defaultMode": "bypassPermissions"
+  },
+  "skipDangerousModePermissionPrompt": true
+}

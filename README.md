@@ -30,6 +30,8 @@ from here.
 pen                             # default harness, local Ollama, no internet
 pen pi                          # name the harness
 pen --openrouter [model]        # use OpenRouter instead of Ollama
+pen claude                      # Claude Code, on local Ollama
+pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
@@ -38,6 +40,9 @@ pen scratch --persist=~/notes   # same, working in that folder
 pen build                       # rebuild the images (updates the harness)
 pen hide [--global] '*.tfvars'  # hide more files, here or everywhere
 pen hidden                      # show what is hidden in this repo
+pen config                      # show the settings
+pen config root ~/Code          # set one; `pen config root` shows it
+pen config --unset root         # remove one
 ```
 
 ## Config
@@ -52,6 +57,7 @@ connection = playpen                         # Podman machine to run in (default
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
 openrouter.key = op://vault/item/field       # needed for --openrouter
+anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude setup-token` token
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
 ```
 

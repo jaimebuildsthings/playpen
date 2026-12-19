@@ -169,3 +169,43 @@ fn hidden_lists_gitignored_files_the_agent_can_still_see() {
     );
     assert!(!visible.contains(".env"), "{stderr}");
 }
+
+#[test]
+fn config_shows_and_changes_settings() {
+    let (dir, conf) = setup("config", "# mine\nharness = pi # default\n");
+    let run = |args: &[&str]| pen(&dir, &conf, args);
+    assert_eq!(String::from_utf8_lossy(&run(&["config", "harness"]).stdout), "pi\n");
+    assert_eq!(run(&["config", "connection"]).status.code(), Some(1));
+    assert_eq!(run(&["config", "connection", "vm"]).status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["config"]).stdout),
+        "connection = vm\nharness = pi\n"
+    );
+    // A bad change is refused and nothing is written.
+    for bad in [
+        &["config", "rooot", "/usr"][..],
+        &["config", "root", "/no/such/folder"],
+        &["config", "root", "/a #b"],
+    ] {
+        assert_eq!(run(bad).status.code(), Some(1), "{bad:?}");
+    }
+    assert_eq!(run(&["config", "--unset", "connection"]).status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(conf.join("config")).unwrap(),
+        "# mine\nharness = pi # default\n"
+    );
+    // A broken file can be repaired with it.
+    std::fs::write(conf.join("config"), "rooot = /usr\n").unwrap();
+    assert_eq!(run(&["config", "--unset", "rooot"]).status.code(), Some(0));
+    assert_eq!(run(&[]).status.code(), Some(1)); // no repo here, but no config error either
+    assert!(!stderr(&run(&[])).contains("unknown setting"));
+}
+
+#[test]
+fn a_subscription_provider_is_refused_for_other_harnesses() {
+    let (dir, conf) = setup("subscription", "");
+    git_init(&dir);
+    let out = pen(&dir, &conf, &["pi", "--anthropic"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("only works with: claude"), "{}", stderr(&out));
+}

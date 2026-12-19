@@ -5,6 +5,7 @@
 # (`<name>.key = op://...`).
 #
 #   cloud           false for something on this Mac, true for an internet API
+#   harnesses       the only harnesses that may use it (optional; default any)
 #   upstream        scheme://host[:port] the gateway forwards to; nothing else
 #                   is reachable while this provider is selected
 #   paths           API paths the gateway forwards. One ending in "/" matches
@@ -45,5 +46,23 @@ base_path = "/api/v1"
 api = "openai-completions"
 thinking = "openrouter"
 default_model = "openrouter/auto"
+auth_header = "Authorization"
+auth_format = "Bearer {}"
+
+# A Claude subscription, for Claude Code. The key is the token that
+# `claude setup-token` prints, not an API key.
+[providers.anthropic]
+cloud = true
+harnesses = ["claude"]
+upstream = "https://api.anthropic.com"
+# Inference and token counting only.
+paths = ["/v1/messages"]
+base_path = "/v1"
+api = "anthropic-messages"
+thinking = "anthropic"
+# Claude Code's own choice for the account; or opus, sonnet, a model ID.
+default_model = "default"
+context_window = 200000
+input = ["text", "image"]
 auth_header = "Authorization"
 auth_format = "Bearer {}"

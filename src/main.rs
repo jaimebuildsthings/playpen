@@ -40,8 +40,6 @@ fn hex(bytes: &[u8]) -> String {
 
 fn dispatch(argv: &[String]) -> Res<i32> {
     let providers = providers::load_providers()?;
-    let conf = config::load_config()?;
-    config::check_config(&conf, &providers)?;
     let cloud: Vec<String> = providers
         .providers
         .iter()
@@ -56,11 +54,18 @@ fn dispatch(argv: &[String]) -> Res<i32> {
             return Ok(error.exit_code());
         }
     };
+    // `pen config` must work on a config file that needs fixing.
+    let conf = || -> Res<config::Conf> {
+        let conf = config::load_config()?;
+        config::check_config(&conf, &providers)?;
+        Ok(conf)
+    };
     match cli {
-        Cli::Run(opts) => run::run(&opts, &conf, &providers),
-        Cli::Build(names) => commands::cmd_build(&names, &conf),
-        Cli::Hide { global, patterns } => commands::cmd_hide(global, &patterns, &conf),
-        Cli::Hidden => commands::cmd_hidden(&conf),
+        Cli::Run(opts) => run::run(&opts, &conf()?, &providers),
+        Cli::Build(names) => commands::cmd_build(&names, &conf()?),
+        Cli::Hide { global, patterns } => commands::cmd_hide(global, &patterns, &conf()?),
+        Cli::Hidden => commands::cmd_hidden(&conf()?),
+        Cli::Config { key, value, unset } => commands::cmd_config(key.as_deref(), value.as_deref(), unset, &providers),
     }
 }
 

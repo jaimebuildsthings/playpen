@@ -25,8 +25,16 @@ pub(crate) struct Opts {
 pub(crate) enum Cli {
     Run(Opts),
     Build(Vec<String>),
-    Hide { global: bool, patterns: Vec<String> },
+    Hide {
+        global: bool,
+        patterns: Vec<String>,
+    },
     Hidden,
+    Config {
+        key: Option<String>,
+        value: Option<String>,
+        unset: bool,
+    },
 }
 
 /// The arguments `pen` and `pen scratch` share.
@@ -78,6 +86,16 @@ fn command(harnesses: &[String], cloud: &[String], local: &str) -> Command {
         .action(ArgAction::SetTrue)
         .help("Everywhere, not only in this repo");
     let pattern = Arg::new("pattern").value_name("PATTERN").num_args(1..).required(true);
+    let key = Arg::new("key")
+        .value_name("KEY")
+        .help("The setting to show, or to change");
+    let value = Arg::new("value").value_name("VALUE").help("Its new value");
+    let unset = Arg::new("unset")
+        .long("unset")
+        .action(ArgAction::SetTrue)
+        .requires("key")
+        .conflicts_with("value")
+        .help("Remove KEY from the config file");
     Command::new("pen")
         .about("Runs a coding agent in a container on the current git repo.")
         .after_help(format!("config: {}", config_file().display()))
@@ -100,6 +118,11 @@ fn command(harnesses: &[String], cloud: &[String], local: &str) -> Command {
                 .args([global, pattern]),
         )
         .subcommand(Command::new("hidden").about("Show what would be hidden in this repo"))
+        .subcommand(
+            Command::new("config")
+                .about("Show the settings, or show or change one")
+                .args([key, value, unset]),
+        )
 }
 
 fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
@@ -143,6 +166,11 @@ pub(crate) fn parse(argv: &[String], harnesses: &[String], cloud: &[String], loc
             patterns: strings(sub, "pattern"),
         },
         Some(("hidden", _)) => Cli::Hidden,
+        Some(("config", sub)) => Cli::Config {
+            key: sub.get_one::<String>("key").cloned(),
+            value: sub.get_one::<String>("value").cloned(),
+            unset: sub.get_flag("unset"),
+        },
         Some(("scratch", sub)) => Cli::Run(Opts {
             scratch: true,
             persist: sub.get_one::<String>("persist").cloned(),
@@ -212,6 +240,27 @@ mod tests {
         assert!(matches!(cli(&["build"]), Ok(Cli::Build(names)) if names.is_empty()));
         assert!(matches!(cli(&["build", "pi"]), Ok(Cli::Build(names)) if names == ["pi"]));
         assert!(matches!(cli(&["hidden"]), Ok(Cli::Hidden)));
+        assert!(matches!(
+            cli(&["config"]),
+            Ok(Cli::Config {
+                key: None,
+                value: None,
+                unset: false
+            })
+        ));
+        assert!(matches!(
+            cli(&["config", "root", "~/Code"]),
+            Ok(Cli::Config {
+                key: Some(_),
+                value: Some(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            cli(&["config", "--unset", "root"]),
+            Ok(Cli::Config { unset: true, .. })
+        ));
+        assert!(cli(&["config", "--unset"]).is_err() && cli(&["config", "--unset", "root", "x"]).is_err());
         assert!(matches!(cli(&["hide", "--global", "*.tfvars", "private/"]),
                          Ok(Cli::Hide { global: true, patterns }) if patterns == ["*.tfvars", "private/"]));
     }

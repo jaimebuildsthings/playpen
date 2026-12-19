@@ -24,6 +24,8 @@ pub(crate) struct Providers {
 pub(crate) struct Provider {
     #[serde(default)]
     pub(crate) cloud: bool,
+    /// The only harnesses that may use this provider; any when not given.
+    pub(crate) harnesses: Option<Vec<String>>,
     pub(crate) upstream: String,
     pub(crate) paths: Vec<String>,
     pub(crate) base_path: String,
