@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const PEN: &str = env!("CARGO_BIN_EXE_pen");
-const CONN: &str = "agent";
+const CONN: &str = "playpen";
 const MARK: &str = "FAKE-SECRET-7731";
 const CANARY: &str = "CANARY-REACHED-4402";
 const FAKE_KEY: &str = "sk-or-FAKE-KEY-90210";

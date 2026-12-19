@@ -8,6 +8,7 @@ use crate::{hex, secrets, SELF_ROOT};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// The repo the current folder belongs to: the outermost folder holding a
 /// `.git`, looking no higher than `root` (or the home folder). git itself is
@@ -161,6 +162,65 @@ pub(crate) fn print_hidden(hidden: &[secrets::Hidden], notes: &[String]) {
     }
     for note in notes {
         eprintln!("  {note}");
+    }
+}
+
+/// Gitignored files and folders the agent can still see. Mostly build output,
+/// but a secret that no pattern names shows up here too. Only a hint: empty
+/// when git can't say.
+pub(crate) fn ignored_but_visible(root: &Path, hidden: &[secrets::Hidden]) -> Vec<String> {
+    if !root.join(".git").exists() {
+        return Vec::new();
+    }
+    let listed = Command::new("git")
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .arg("--work-tree")
+        .arg(root)
+        // The repo's own config must not get to start a program on the Mac.
+        .args(["-c", "core.fsmonitor=false"])
+        .args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(root)
+        .stderr(Stdio::null())
+        .output();
+    let Ok(listed) = listed else { return Vec::new() };
+    let is_hidden = |path: &str| {
+        hidden
+            .iter()
+            .any(|h| path == h.rel || path.starts_with(&format!("{}/", h.rel)))
+    };
+    let mut visible: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .split('\0')
+        .filter(|entry| !entry.is_empty() && !entry.ends_with(".DS_Store"))
+        .filter(|entry| !is_hidden(entry.trim_end_matches('/')))
+        .map(str::to_string)
+        .collect();
+    visible.sort_by_key(|entry| entry.ends_with('/')); // files first
+    visible
+}
+
+/// Print up to `limit` of them.
+pub(crate) fn print_ignored(visible: &[String], limit: usize) {
+    if visible.is_empty() {
+        return;
+    }
+    eprintln!(
+        "playpen: gitignored but visible to the agent ({}); if any holds secrets, hide it with `pen hide`:",
+        visible.len()
+    );
+    for entry in visible.iter().take(limit) {
+        eprintln!("  {entry}");
+    }
+    if visible.len() > limit {
+        eprintln!("  ... and {} more: see `pen hidden`", visible.len() - limit);
     }
 }
 

@@ -145,3 +145,27 @@ fn refuses_a_missing_persist_folder() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("not an existing folder"), "{}", stderr(&out));
 }
+
+#[test]
+fn hidden_lists_gitignored_files_the_agent_can_still_see() {
+    let (dir, conf) = setup("ignored", "");
+    git_init(&dir);
+    std::fs::create_dir_all(dir.join("build")).unwrap();
+    for (file, text) in [
+        (".gitignore", "local.json\n.env\nbuild/\n"),
+        ("local.json", "{}"),
+        (".env", "A=1"),
+        ("build/out", "x"),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let out = pen(&dir, &conf, &["hidden"]);
+    let stderr = stderr(&out);
+    let (hidden, visible) = stderr.split_once("gitignored but visible").expect(&stderr);
+    assert!(hidden.contains("  .env"), "{stderr}");
+    assert!(
+        visible.contains("  local.json") && visible.contains("  build/"),
+        "{stderr}"
+    );
+    assert!(!visible.contains(".env"), "{stderr}");
+}

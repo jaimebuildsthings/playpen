@@ -11,7 +11,10 @@ use crate::podman::{
     check_machine, collect_garbage, fill_run_volume, history_volume, mount, network_range, podman, quiet, volume_mount,
 };
 use crate::providers::{check_health, read_key, Providers};
-use crate::repo::{check_guarded, check_repo, find_hidden, find_repo, nested_git, pattern_files, print_hidden};
+use crate::repo::{
+    check_guarded, check_repo, find_hidden, find_repo, ignored_but_visible, nested_git, pattern_files, print_hidden,
+    print_ignored,
+};
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
 use crate::template::{model_vars, render};
@@ -252,6 +255,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         eprintln!("playpen: packages: {}", packages.join(", "));
     }
     print_hidden(&hidden, &notes);
+    if !on_volume {
+        print_ignored(&ignored_but_visible(&root, &hidden), 8);
+    }
     print_network(opts.internet, provider.cloud, &provider_name);
 
     check_machine(&conn)?;

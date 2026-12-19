@@ -91,9 +91,9 @@ pub(crate) fn code_root(conf: &Conf) -> Option<PathBuf> {
         .map(|root| real(&expand(root)))
 }
 
-/// The Podman connection to use (`connection`), or `agent`.
+/// The Podman connection to use (`connection`), or `playpen`.
 pub(crate) fn connection(conf: &Conf) -> String {
-    conf.get("connection").cloned().unwrap_or_else(|| "agent".to_string())
+    conf.get("connection").cloned().unwrap_or_else(|| "playpen".to_string())
 }
 
 /// The harness to use when none is named (`harness`), or `pi`.

@@ -4,8 +4,17 @@
 
 ## Setup
 
-Needs Rust, git, Podman with a machine named `agent`, Ollama for local
-models, and the 1Password CLI (`op`) for cloud providers.
+Needs Rust, git, Podman, Ollama for local models, and the 1Password CLI
+(`op`) for cloud providers.
+
+Give it its own Podman machine, sharing only the folder your repos are in:
+
+```sh
+podman machine init playpen --volume $HOME/Code:$HOME/Code
+podman machine start playpen
+```
+
+Then build:
 
 ```sh
 cargo build --release
@@ -39,7 +48,7 @@ pen hidden                      # show what is hidden in this repo
 root = ~/Code                                # only open repos under this folder
 protect = ~/Code/dotfiles, ~/Code/x          # never open these repos
 harness = pi                                 # harness for plain `pen`
-connection = agent                           # Podman connection
+connection = playpen                         # Podman machine to run in (default)
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
 openrouter.key = op://vault/item/field       # needed for --openrouter
@@ -77,10 +86,12 @@ the folder your repos are in.
 
 Not protected:
 
-- Non-hidden files in the working tree: the agent can change or delete them.
+- Every file in the working tree that matches no hide pattern, dotfiles
+  included: the agent can change or delete them.
   Anything it writes runs unsandboxed if you run it afterwards.
 - Secrets in git history, stashes or `.git/config`, or in files matching no
-  pattern.
+  pattern. Launch and `pen hidden` list gitignored files the agent can still
+  see, to help spot one.
 - Hard links to a secret that are made on the Mac during a run.
 - Two runs in one repo at the same time.
 - The harness's read-only config stops accidents, not a determined agent,

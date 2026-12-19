@@ -5,7 +5,7 @@ use crate::error::{fail, Fail, Res};
 use crate::images::ensure_images;
 use crate::paths::config_dir;
 use crate::podman::check_machine;
-use crate::repo::{find_hidden, find_repo, pattern_files, print_hidden};
+use crate::repo::{find_hidden, find_repo, ignored_but_visible, pattern_files, print_hidden, print_ignored};
 use crate::secrets;
 use std::fs;
 use std::io::Write;
@@ -59,5 +59,6 @@ pub(crate) fn cmd_hidden(conf: &Conf) -> Res<i32> {
     }
     let (hidden, notes, _) = find_hidden(&root)?;
     print_hidden(&hidden, &notes);
+    print_ignored(&ignored_but_visible(&root, &hidden), usize::MAX);
     Ok(0)
 }
