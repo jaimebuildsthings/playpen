@@ -1,7 +1,7 @@
 //! `file-fence run`: puts the fence in place, then starts the command behind it.
 //!
 //! The order matters and must not change:
-//!   1. open the raw repo and mount the fence at /workspace;
+//!   1. open the raw repo and mount the fence at /workspace, or inside it;
 //!   2. take the raw repo mount away and close this process to the others;
 //!   3. fork, before any thread exists; the child drops every capability and
 //!      becomes the command;
@@ -16,6 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 const RAW: &str = "/playpen-raw";
+/// Where the fence is mounted unless the config names a folder inside it.
 const WORKSPACE: &str = "/workspace";
 
 #[derive(Deserialize)]
@@ -24,6 +25,10 @@ struct Config {
     patterns: String,
     /// Paths found hidden at launch, relative to the repo root.
     hidden: Vec<String>,
+    /// Where to mount the fence: `/workspace`, or one folder inside it, so
+    /// that the agent sees the project's name in its path.
+    #[serde(default = "default_mount")]
+    mount: String,
     /// Folder to start in, relative to the repo root.
     #[serde(default)]
     cwd: String,
@@ -35,9 +40,20 @@ struct Config {
     task_command: Vec<String>,
 }
 
+fn default_mount() -> String {
+    WORKSPACE.to_string()
+}
+
 fn load(config_path: &str) -> Result<Config, String> {
     let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| format!("bad config: {e}"))
+    let config: Config = serde_json::from_str(&text).map_err(|e| format!("bad config: {e}"))?;
+    let inside = config.mount.strip_prefix(WORKSPACE).unwrap_or("/");
+    let name = inside.strip_prefix('/').unwrap_or("/");
+    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0']);
+    if !inside.is_empty() && !plain {
+        return Err(format!("bad config: the fence cannot be mounted at {}", config.mount));
+    }
+    Ok(config)
 }
 
 /// The search path with this image's tools (`gh`, `pen-task`) first.
@@ -47,11 +63,11 @@ fn path_with_tools() -> String {
     format!("/playpen/bin:{rest}")
 }
 
-fn start_folder(cwd: &str) -> String {
+fn start_folder(mount: &str, cwd: &str) -> String {
     if cwd.is_empty() {
-        WORKSPACE.to_string()
+        mount.to_string()
     } else {
-        format!("{WORKSPACE}/{cwd}")
+        format!("{mount}/{cwd}")
     }
 }
 
@@ -86,11 +102,11 @@ pub(crate) fn enter(config_path: &str, id: &str) -> Result<(), String> {
     // This process becomes the agent, so its id is the task's: `pen-task
     // --close` ends it by that. Best effort: without the file it only can't.
     let _ = std::fs::write(crate::helper::pid_file(&task.name), std::process::id().to_string());
-    let folder = start_folder(&config.cwd);
+    let folder = start_folder(&config.mount, &config.cwd);
     let folder = if std::path::Path::new(&folder).is_dir() {
         folder
     } else {
-        WORKSPACE.to_string()
+        config.mount.clone()
     };
     let error = std::process::Command::new(program)
         .args(fixed)
@@ -126,7 +142,7 @@ pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     std::env::set_var("PATH", path_with_tools());
 
     let root = open_repo()?;
-    let device = mount_fence()?;
+    let device = mount_fence(&config.mount)?;
     remove_raw_mount()?;
     protect_process()?;
 
@@ -139,7 +155,7 @@ pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot start the fence: {e}"))?;
 
     // Nothing else runs in this process yet, so a fork is safe.
-    let child = start_command(command, &config.cwd)?;
+    let child = start_command(command, &config.mount, &config.cwd)?;
     forward_signals(child);
     reap_children(child);
 
@@ -161,8 +177,8 @@ fn open_repo() -> Result<OwnedFd, String> {
     Ok(unsafe { OwnedFd::from_raw_fd(root) })
 }
 
-/// Mount the fence at /workspace. Returns the device requests arrive on.
-fn mount_fence() -> Result<OwnedFd, String> {
+/// Mount the fence at `at`. Returns the device requests arrive on.
+fn mount_fence(at: &str) -> Result<OwnedFd, String> {
     let path = c("/dev/fuse");
     // SAFETY: `path` is NUL-terminated and outlives the call.
     let device = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
@@ -172,14 +188,14 @@ fn mount_fence() -> Result<OwnedFd, String> {
     // SAFETY: `device` was just opened and nothing else owns it.
     let device = unsafe { OwnedFd::from_raw_fd(device) };
     // Not checked: if the folder is missing, the mount below fails and says so.
-    let _ = std::fs::create_dir_all(WORKSPACE);
+    let _ = std::fs::create_dir_all(at);
     // SAFETY: these two calls take nothing and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let options = format!(
         "fd={},rootmode=40000,user_id={uid},group_id={gid},default_permissions,allow_other",
         device.as_raw_fd(),
     );
-    let (source, target, kind, options) = (c("file-fence"), c(WORKSPACE), c("fuse"), c(&options));
+    let (source, target, kind, options) = (c("file-fence"), c(at), c("fuse"), c(&options));
     // SAFETY: all four strings are NUL-terminated and outlive the call.
     let mounted = unsafe {
         libc::mount(
@@ -191,7 +207,7 @@ fn mount_fence() -> Result<OwnedFd, String> {
         )
     };
     if mounted < 0 {
-        return Err(os_error("cannot mount the fence at /workspace"));
+        return Err(os_error(&format!("cannot mount the fence at {at}")));
     }
     Ok(device)
 }
@@ -224,7 +240,7 @@ fn protect_process() -> Result<(), String> {
 
 /// Fork, and in the child drop every privilege and become `command`.
 /// Must be called before this process has a second thread.
-fn start_command(command: &[String], cwd: &str) -> Result<libc::pid_t, String> {
+fn start_command(command: &[String], mount: &str, cwd: &str) -> Result<libc::pid_t, String> {
     if cwd.contains('\0') {
         return Err("bad config: the start folder holds a NUL byte".to_string());
     }
@@ -233,8 +249,8 @@ fn start_command(command: &[String], cwd: &str) -> Result<libc::pid_t, String> {
     let arguments: Vec<CString> = command.iter().map(|arg| c(arg)).collect();
     let mut pointers: Vec<*const libc::c_char> = arguments.iter().map(|arg| arg.as_ptr()).collect();
     pointers.push(std::ptr::null());
-    let start_in = c(&start_folder(cwd));
-    let workspace = c(WORKSPACE);
+    let start_in = c(&start_folder(mount, cwd));
+    let workspace = c(mount);
 
     // SAFETY: this process has one thread, so the child starts from a
     // consistent copy of it.
@@ -251,7 +267,7 @@ fn start_command(command: &[String], cwd: &str) -> Result<libc::pid_t, String> {
         unsafe { libc::syscall(libc::SYS_close_range, 3, u32::MAX, 0) };
         // SAFETY: both paths are NUL-terminated and outlive the calls.
         if unsafe { libc::chdir(start_in.as_ptr()) < 0 && libc::chdir(workspace.as_ptr()) < 0 } {
-            stop_child("file-fence: cannot enter /workspace\n", 126);
+            stop_child("file-fence: cannot enter the workspace\n", 126);
         }
         // SAFETY: `program` is NUL-terminated, and `pointers` is a list of
         // NUL-terminated strings (owned by `arguments`) that ends with null.
