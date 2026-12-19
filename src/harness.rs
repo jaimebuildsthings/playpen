@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Harness {
     pub(crate) command: Vec<String>,
     pub(crate) history: String,
+    /// Where the agent reads standing instructions; playpen puts its
+    /// description of the sandbox there.
+    pub(crate) instructions: Option<String>,
     #[serde(default)]
     pub(crate) env: BTreeMap<String, String>,
     #[serde(default)]
@@ -50,7 +53,13 @@ pub(crate) fn load_harness(name: &str) -> Res<Harness> {
     if harness.command.is_empty() {
         return Err(fail!("{}: `command` is empty.", path.display()));
     }
-    for target in harness.config.iter().map(|c| &c.path).chain([&harness.history]) {
+    for target in harness
+        .config
+        .iter()
+        .map(|c| &c.path)
+        .chain([&harness.history])
+        .chain(&harness.instructions)
+    {
         if !target.starts_with('/') || target.contains("..") || format!("{target}/").starts_with("/workspace/") {
             return Err(fail!("Harness {name} asked for a bad container path: {target}"));
         }

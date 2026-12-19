@@ -17,6 +17,7 @@ A harness folder holds:
 ```toml
 command = ["pi"]                      # start command, placeholders allowed; args after -- are appended
 history = "/root/.pi/agent/sessions"  # where the agent stores chats (kept per repo)
+instructions = "/root/.pi/agent/AGENTS.md"  # optional: where it reads standing instructions
 
 [env]                                 # optional extra environment
 PI_OFFLINE = "1"
@@ -25,6 +26,9 @@ PI_OFFLINE = "1"
 path = "/root/.pi/agent/models.json"  # where it appears in the container
 template = "models.json"              # file in this folder to fill in
 ```
+
+`pen` writes a description of the sandbox (network, git, hidden files, task
+panes) to `instructions`, read-only, so the agent knows its limits.
 
 Any other setting is an error. Paths must be absolute and outside
 `/workspace`. A harness can't add mounts, networks, capabilities or keys.

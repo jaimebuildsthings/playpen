@@ -7,6 +7,9 @@ command = ["claude"]
 # Everything Claude Code keeps: chats, its state file, user settings.
 history = "/root/.claude"
 
+# Managed instructions: read in every session, and not the agent's to edit.
+instructions = "/etc/claude-code/CLAUDE.md"
+
 [env]
 CLAUDE_CONFIG_DIR = "/root/.claude"
 # No update checks, telemetry or error reports.

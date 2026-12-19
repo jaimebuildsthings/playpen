@@ -9,9 +9,10 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Start the gateway and hand it its config (and key) over stdin.
+/// Start the gateway and hand it its config (and key) over stdin. With
+/// `tasks`, its later requests for task panes are carried out.
 /// Returns its address on the agent's network.
-pub(crate) fn start_gateway(cleanup: &mut Cleanup, image: &str, config: String) -> Res<String> {
+pub(crate) fn start_gateway(cleanup: &mut Cleanup, image: &str, config: String, tasks: bool) -> Res<String> {
     let run_name = cleanup.run_name.clone();
     let log =
         fs::File::create(&cleanup.log_path).map_err(|e| fail!("Cannot write {}: {e}", cleanup.log_path.display()))?;
@@ -36,11 +37,17 @@ pub(crate) fn start_gateway(cleanup: &mut Cleanup, image: &str, config: String) 
     sent.map_err(|_| not_started())?;
 
     let (tx, rx) = mpsc::channel();
+    let panes = tasks.then(|| (cleanup.conn.clone(), run_name.clone()));
     std::thread::spawn(move || {
         // A failed read or send shows up below as the gateway not being ready.
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-        let _ = tx.send(line);
+        let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+        let _ = tx.send(lines.next().unwrap_or_default());
+        // After that, each line asks for a task pane.
+        for line in lines {
+            if let Some((conn, run)) = &panes {
+                crate::tasks::requested(conn, run, &line);
+            }
+        }
     });
     if rx
         .recv_timeout(Duration::from_secs(60))

@@ -13,6 +13,9 @@
 //!   --github), and with none it is not started.
 //! * `GET /playpen/token` on port 8080: the run's short-lived token, when
 //!   it has one.
+//! * `POST /playpen/task/<id>/<name>` on port 8080: when the run allows it,
+//!   asks the launcher for a task pane, with a `task <id> <name>` line on
+//!   stdout.
 //!
 //! The configuration (including the key) arrives as one JSON line on stdin
 //! and is kept in memory only. The gateway exits when stdin closes.

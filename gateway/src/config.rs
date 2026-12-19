@@ -22,6 +22,9 @@ pub(crate) struct Config {
     /// A short-lived token given to the agent when it asks for it. Lines
     /// on stdin after the config replace it.
     pub(crate) token: Option<String>,
+    /// Let the agent ask the launcher for task panes.
+    #[serde(default)]
+    pub(crate) tasks: bool,
 }
 
 /// The one model provider the reverse proxy forwards to.
@@ -174,6 +177,7 @@ impl Config {
             clients: None,
             hosts: Vec::new(),
             token: None,
+            tasks: false,
         }
     }
 }

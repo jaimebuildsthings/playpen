@@ -100,6 +100,14 @@ own, set up once:
 The repo's `origin` must be on github.com. Commits are made under your git
 name and email, unsigned.
 
+## Task panes
+
+Started from a Rex terminal, the agent can open more
+agents with `pen-task NAME [PROMPT]`, each in a pane beside it (`--tab` for
+a tab of its own), and end them with `pen-task --close NAME`. They run in
+the same sandbox as the first: same files, network and limits. The agent
+never talks to Rex; it only names the pane, at most 16 per run.
+
 ## Isolation
 
 - **Files:** the agent reaches the repo only through the file fence (see

@@ -10,6 +10,9 @@ command = ["pi", "--provider", "{{provider}}", "--model", "{{model}}"]
 # Where the harness stores chat history. playpen mounts a per-repo folder here.
 history = "/root/.pi/agent/sessions"
 
+# Pi reads standing instructions from here; playpen describes the sandbox in it.
+instructions = "/root/.pi/agent/AGENTS.md"
+
 [env]
 # No version checks or catalog refreshes from pi.dev.
 PI_OFFLINE = "1"

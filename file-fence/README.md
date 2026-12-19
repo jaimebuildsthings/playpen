@@ -48,10 +48,14 @@ For `--github` runs the image also holds the GitHub CLI. `gh` on the agent's
 path is this binary: it asks the gateway for the run's token, then runs the
 real one. `file-fence git-credential` gives git the same token.
 
+`pen-task` on the agent's path is this binary too: it asks `pen`, through
+the gateway, for a pane with another agent. `pen` starts that agent with
+`file-fence enter <id>`, which drops every capability first.
+
 ## Config (`/playpen.json`)
 
 ```json
-{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder", "git_work": false }
+{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder", "git_work": false, "task_command": ["pi"] }
 ```
 
 ## Limits

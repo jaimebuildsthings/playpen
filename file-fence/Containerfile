@@ -12,7 +12,8 @@ RUN arch=$(uname -m | sed 's/aarch64/arm64/; s/x86_64/amd64/') \
  && mkdir -p /out/libexec /out/bin \
  && cp "/tmp/gh_${version}_linux_${arch}/bin/gh" /out/libexec/gh \
  && cp /src/target/release/file-fence /out/file-fence \
- && ln -s ../file-fence /out/bin/gh
+ && ln -s ../file-fence /out/bin/gh \
+ && ln -s ../file-fence /out/bin/pen-task
 
 FROM scratch
 COPY --from=build /out/ /

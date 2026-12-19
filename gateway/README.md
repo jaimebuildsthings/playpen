@@ -11,6 +11,8 @@ on the agent's closed network and on one with a way out.
 - **With `--github`:** port 3128 accepts HTTPS (`CONNECT` on port 443) to
   GitHub's hosts only, and `GET /playpen/token` on port 8080 answers with
   the run's GitHub token.
+- **Task panes:** when `pen` allows them, `POST /playpen/task/<id>/<name>`
+  (or `/playpen/tab/…`) on port 8080 is passed to `pen` as a line on stdout, 16 times at most.
 
 `pen` sends its settings and the key as one JSON line on stdin; nothing is
 written to disk. Later lines on stdin replace the GitHub token. It exits when `pen` closes that pipe. Refused requests are

@@ -3,6 +3,7 @@
 use crate::config::{Config, Upstream};
 use crate::http::{build_head, path_allowed, read_request, respond};
 use crate::CONNECT_TIMEOUT;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -66,6 +67,46 @@ async fn send_token(client: &mut TcpStream) {
     let _ = client.shutdown().await;
 }
 
+/// Where the agent asks for a task pane, `POST /playpen/task/<id>/<name>`,
+/// or for one in a tab of its own, `POST /playpen/tab/<id>/<name>`.
+const TASK_PREFIXES: [(&str, &str); 2] = [("/playpen/task/", "task"), ("/playpen/tab/", "tab")];
+/// The most task panes one run may ask for.
+const MAX_TASKS: u32 = 16;
+static TASKS: AtomicU32 = AtomicU32::new(0);
+
+/// The `<id>/<name>` of a task request: 16 hex digits and a short plain
+/// name. Both end up on a command line on the launcher's machine.
+fn parse_task(rest: &str) -> Option<(&str, &str)> {
+    let (id, name) = rest.split_once('/')?;
+    let hex = id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let plain = (1..=32).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (hex && plain).then_some((id, name))
+}
+
+/// Pass a request for a task pane on to the launcher, as a line on stdout.
+async fn start_task(client: &mut TcpStream, enabled: bool, kind: &str, rest: &str) {
+    if !enabled {
+        return respond(client, 403, "task panes are off for this run").await;
+    }
+    let Some((id, name)) = parse_task(rest) else {
+        return respond(client, 400, "bad task id or name").await;
+    };
+    if TASKS.fetch_add(1, Ordering::SeqCst) >= MAX_TASKS {
+        eprintln!("DENY task {name}: too many");
+        return respond(client, 403, "this run has asked for all the task panes it may").await;
+    }
+    println!("{kind} {id} {name}");
+    let reply =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 8\r\nConnection: close\r\n\r\nstarted\n";
+    // Best effort: the client may already be gone.
+    let _ = timeout(CONNECT_TIMEOUT, client.write_all(reply.as_bytes())).await;
+    let _ = client.shutdown().await;
+}
+
 pub(crate) fn tls_connector() -> TlsConnector {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -121,6 +162,12 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
     };
     if head.method == "GET" && head.target == TOKEN_PATH {
         return send_token(&mut client).await;
+    }
+    let task = TASK_PREFIXES
+        .iter()
+        .find_map(|(prefix, kind)| Some((*kind, head.target.strip_prefix(prefix)?)));
+    if let Some((kind, rest)) = task.filter(|_| head.method == "POST") {
+        return start_task(&mut client, state.config.tasks, kind, rest).await;
     }
     let path = head.target.split('?').next().unwrap_or("").to_string();
     if !API_METHODS.contains(&head.method.as_str()) || !path_allowed(&head.target, &route.paths) {
@@ -229,7 +276,28 @@ fn append_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::append_header;
+    use super::{append_header, parse_task};
+
+    #[test]
+    fn task_requests_are_plain() {
+        assert_eq!(
+            parse_task("0123456789abcdef/fix-login_2"),
+            Some(("0123456789abcdef", "fix-login_2"))
+        );
+        for bad in [
+            "0123456789abcdef/",
+            "0123456789abcdef/a b",
+            "0123456789abcdef/a;b",
+            "0123456789abcdef/-x",
+            "0123456789abcdef/a/b",
+            "0123456789ABCDEF/a",
+            "0123/a",
+            "0123456789abcdef",
+            "0123456789abcdef/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert_eq!(parse_task(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_value_is_added_to_what_the_client_sent() {

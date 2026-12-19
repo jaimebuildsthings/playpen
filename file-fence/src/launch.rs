@@ -30,6 +30,76 @@ struct Config {
     /// Let the agent change the repo's `.git`, except what git would run.
     #[serde(default)]
     git_work: bool,
+    /// What `enter` starts: the agent, for a task pane.
+    #[serde(default)]
+    task_command: Vec<String>,
+}
+
+fn load(config_path: &str) -> Result<Config, String> {
+    let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("bad config: {e}"))
+}
+
+/// The search path with this image's tools (`gh`, `pen-task`) first.
+fn path_with_tools() -> String {
+    let rest = std::env::var("PATH")
+        .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string());
+    format!("/playpen/bin:{rest}")
+}
+
+fn start_folder(cwd: &str) -> String {
+    if cwd.is_empty() {
+        WORKSPACE.to_string()
+    } else {
+        format!("{WORKSPACE}/{cwd}")
+    }
+}
+
+/// `file-fence enter <id>`: `pen` starts this from outside, in a container
+/// whose fence is already up, for a task pane. It becomes the agent, with
+/// the arguments `pen-task` left for it. Returns only on failure.
+pub(crate) fn enter(config_path: &str, id: &str) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    // Before anything else: a process started from outside arrives with the
+    // capabilities the container was given for the fence.
+    drop_privileges()?;
+    let config = load(config_path)?;
+    let Some((program, fixed)) = config.task_command.split_first() else {
+        return Err("this run has no task command".to_string());
+    };
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad task id".to_string());
+    }
+    let file = crate::helper::task_file(id);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    // Best effort: a leftover file is harmless.
+    let _ = std::fs::remove_file(&file);
+    #[derive(Deserialize)]
+    struct Task {
+        name: String,
+        args: Vec<String>,
+    }
+    let task: Task = serde_json::from_str(&text).map_err(|e| format!("bad task: {e}"))?;
+    if !crate::helper::plain_name(&task.name) {
+        return Err("bad task name".to_string());
+    }
+    // This process becomes the agent, so its id is the task's: `pen-task
+    // --close` ends it by that. Best effort: without the file it only can't.
+    let _ = std::fs::write(crate::helper::pid_file(&task.name), std::process::id().to_string());
+    let folder = start_folder(&config.cwd);
+    let folder = if std::path::Path::new(&folder).is_dir() {
+        folder
+    } else {
+        WORKSPACE.to_string()
+    };
+    let error = std::process::Command::new(program)
+        .args(fixed)
+        .args(&task.args)
+        .env("PATH", path_with_tools())
+        .env("PLAYPEN_TASK", &task.name)
+        .current_dir(folder)
+        .exec();
+    Err(format!("cannot run {program}: {error}"))
 }
 
 /// An unused `prctl` argument. The kernel reads each one as a full-width
@@ -50,16 +120,10 @@ fn c(text: &str) -> CString {
 /// only on failure: when the command ends, the whole process exits with its
 /// status.
 pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
-    let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;
-    let config: Config = serde_json::from_str(&text).map_err(|e| format!("bad config: {e}"))?;
+    let config = load(config_path)?;
     let policy = Policy::new(&config.patterns, &config.hidden)?.with_git_work(config.git_work);
-    if config.git_work {
-        // Put the `gh` that asks the gateway for its token first on the path.
-        // Nothing else runs in this process yet, so changing its environment is safe.
-        let rest = std::env::var("PATH")
-            .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string());
-        std::env::set_var("PATH", format!("/playpen/bin:{rest}"));
-    }
+    // Nothing else runs in this process yet, so changing its environment is safe.
+    std::env::set_var("PATH", path_with_tools());
 
     let root = open_repo()?;
     let device = mount_fence()?;
@@ -169,11 +233,7 @@ fn start_command(command: &[String], cwd: &str) -> Result<libc::pid_t, String> {
     let arguments: Vec<CString> = command.iter().map(|arg| c(arg)).collect();
     let mut pointers: Vec<*const libc::c_char> = arguments.iter().map(|arg| arg.as_ptr()).collect();
     pointers.push(std::ptr::null());
-    let start_in = c(&if cwd.is_empty() {
-        WORKSPACE.to_string()
-    } else {
-        format!("{WORKSPACE}/{cwd}")
-    });
+    let start_in = c(&start_folder(cwd));
     let workspace = c(WORKSPACE);
 
     // SAFETY: this process has one thread, so the child starts from a

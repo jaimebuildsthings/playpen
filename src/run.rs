@@ -1,6 +1,7 @@
 //! One run: set up the sandbox, start the agent in it, and clean up after.
 
 use crate::args::Opts;
+use crate::briefing;
 use crate::config::{self, Conf};
 use crate::error::{fail, Res};
 use crate::gateway::start_gateway;
@@ -18,6 +19,7 @@ use crate::repo::{
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
+use crate::tasks;
 use crate::template::{fill_text, model_vars, render};
 use crate::{hex, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
 use std::collections::BTreeMap;
@@ -314,6 +316,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         print_ignored(&ignored_but_visible(&root, &hidden), 8);
     }
     print_network(opts.internet, provider.cloud, &provider_name);
+    if tasks::available() {
+        eprintln!("playpen: tasks: the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`");
+    }
     let rebasing_before = rebasing(&root);
 
     check_machine(&conn)?;
@@ -326,9 +331,11 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     } else {
         None
     };
+    let mut github_repo = None;
     let github_app = if opts.github {
         let app = github::App::load(conf, &root)?;
         print_github(&app.repo());
+        github_repo = Some(app.repo());
         Some(app)
     } else {
         None
@@ -348,6 +355,14 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 
     // Harness config: written by the tool, mounted read-only.
     let vars = model_vars(&provider_name, provider, &model, &packages);
+    let command: Vec<String> = if opts.shell {
+        vec!["bash".to_string()]
+    } else {
+        harness.command.iter().map(|arg| fill_text(arg, &vars)).collect()
+    };
+    if let Some(arg) = command.iter().find(|arg| arg.contains("{{")) {
+        return Err(fail!("Harness {harness_name}: unknown placeholder in `command`: {arg}"));
+    }
     let configs: Vec<String> = harness
         .config
         .iter()
@@ -370,6 +385,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         },
         "key": key,
         "internet": opts.internet,
+        "tasks": tasks::available(),
     });
     drop(key);
 
@@ -391,7 +407,12 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     // The gateway serves the agent's network only, not the outbound one.
     gateway_config["clients"] = network_range(&conn, &net)?.into();
     check_interrupted()?;
-    let gateway_ip = start_gateway(&mut cleanup, &images.gateway, gateway_config.to_string())?;
+    let gateway_ip = start_gateway(
+        &mut cleanup,
+        &images.gateway,
+        gateway_config.to_string(),
+        tasks::available(),
+    )?;
     drop(gateway_config);
     if let Some(access) = cleanup.github.as_mut() {
         let stdin = cleanup.gateway.as_mut().and_then(|gateway| gateway.stdin.take());
@@ -416,10 +437,20 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
         "cwd": start_in,
         "git_work": opts.github,
+        "task_command": command,
     });
     let mut run_files = BTreeMap::from([("fence.json".to_string(), fence_config.to_string())]);
     for (index, content) in configs.iter().enumerate() {
         run_files.insert(format!("config-{index}"), content.clone());
+    }
+    if harness.instructions.is_some() {
+        let facts = briefing::Facts {
+            repo: (!opts.scratch).then(|| root.file_name().and_then(|name| name.to_str()).unwrap_or("")),
+            internet: opts.internet,
+            github: github_repo.as_deref(),
+            tasks: tasks::available(),
+        };
+        run_files.insert("instructions".to_string(), briefing::text(&facts));
     }
     fill_run_volume(&conn, &files, &images.fence, &run_files)?;
     check_interrupted()?;
@@ -456,22 +487,14 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             &volume_mount(&files, Some(&format!("config-{index}")), &file.path, true),
         ]);
     }
+    if let Some(path) = &harness.instructions {
+        cmd.args(["--mount", &volume_mount(&files, Some("instructions"), path, true)]);
+    }
     for (name, value) in &env {
         cmd.args(["--env", &format!("{name}={value}")]);
     }
     cmd.arg(&images.agent).args(["run", "/playpen.json", "--"]);
-    if opts.shell {
-        cmd.arg("bash");
-    } else {
-        for arg in &harness.command {
-            let arg = fill_text(arg, &vars);
-            if arg.contains("{{") {
-                return Err(fail!("Harness {harness_name}: unknown placeholder in `command`: {arg}"));
-            }
-            cmd.arg(arg);
-        }
-    }
-    cmd.args(&opts.passthrough);
+    cmd.args(&command).args(&opts.passthrough);
 
     let mut agent = cmd.spawn().map_err(|e| fail!("Could not start the container: {e}"))?;
     let status = wait_for_agent(&mut agent, &conn, &run_name);

@@ -552,6 +552,91 @@ echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.c
     assert_eq!(text(&leaked.stdout), "", "token written to disk");
 }
 
+#[test]
+fn a_task_pane_is_another_agent_in_the_same_sandbox_with_no_privileges() {
+    let sandbox = Sandbox::new();
+    // A stand-in for Rex: notes what it was asked, then runs the pane's command.
+    let bin = sandbox.base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (calls, log) = (sandbox.base.join("rex-calls"), sandbox.base.join("task-log"));
+    let rex = format!(
+        "#!/bin/sh\necho \"$@\" >> '{}'\nwhile [ \"$1\" != \"--\" ]; do shift; done; shift\n\"$@\" </dev/null >'{}' 2>&1 &\n",
+        calls.display(),
+        log.display()
+    );
+    fs::write(bin.join("rex"), rex).unwrap();
+    fs::set_permissions(bin.join("rex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let script = r#"
+pen-task demo -c 'grep -E "^Cap(Prm|Eff|Bnd)" /proc/self/status > /workspace/task-out; pwd >> /workspace/task-out; echo "name=$PLAYPEN_TASK" >> /workspace/task-out; cat /workspace/.env >> /workspace/task-out 2>&1; echo task-done >> /workspace/task-out'
+for i in $(seq 60); do grep -q task-done /workspace/task-out 2>/dev/null && break; sleep 0.5; done
+cat /workspace/task-out
+pen-task 'bad name' -c true; echo "bad-name exit=$?"
+pen-task; echo "no-name exit=$?"
+pen-task sleeper -c "sleep 300"
+for i in $(seq 40); do pen-task --list | grep -q sleeper && break; sleep 0.5; done
+echo "listed: $(pen-task --list | tr "\n" " ")"
+pen-task sleeper -c true; echo "same-name exit=$?"
+pen-task --close sleeper; sleep 1
+echo "after-close: [$(pen-task --list | tr "\n" " ")]"
+pen-task --close sleeper; echo "close-again exit=$?"
+"#;
+    sandbox.make(".env", None);
+    let out = sandbox
+        .command(&[], script)
+        .env("PATH", &path)
+        .env("REX_BLOCK", "block:test")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let seen = format!(
+        "{stdout}\n{stderr}\nrex: {}\ntask: {}",
+        fs::read_to_string(&calls).unwrap_or_default(),
+        fs::read_to_string(&log).unwrap_or_default()
+    );
+    assert!(stderr.contains("playpen: tasks:"), "{seen}");
+    assert!(stdout.contains("task-done"), "{seen}");
+    for set in ["CapPrm", "CapEff", "CapBnd"] {
+        assert!(stdout.contains(&format!("{set}:\t0000000000000000")), "{seen}");
+    }
+    assert!(stdout.contains("name=demo"), "{seen}");
+    assert!(stdout.contains("/workspace\n") && !stdout.contains(MARK), "{seen}");
+    assert!(
+        stdout.contains("bad-name exit=1") && stdout.contains("no-name exit=1"),
+        "{seen}"
+    );
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(
+        stdout.contains("listed: sleeper") && stdout.contains("same-name exit=1"),
+        "{seen}"
+    );
+    assert!(
+        stdout.contains("after-close: []") && stdout.contains("close-again exit=1"),
+        "{seen}"
+    );
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(
+        calls.contains("--split=right --block block:test --shell=none")
+            && calls.contains("--label demo")
+            && calls.contains(" attach playpen playpen-"),
+        "{calls}"
+    );
+
+    // Outside Rex there is nothing to open a pane in.
+    let out = sandbox
+        .command(&[], "pen-task demo -c true; echo \"off exit=$?\"")
+        .env_remove("REX_BLOCK")
+        .output()
+        .unwrap();
+    assert!(text(&out.stdout).contains("off exit=1"), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("task panes are off"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 // ---------------------------------------------------------------- secrets
 
 #[test]

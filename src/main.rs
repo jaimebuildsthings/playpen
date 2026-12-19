@@ -4,6 +4,7 @@
 //! here. Harnesses (harnesses/<name>/) only say how to start the agent.
 
 mod args;
+mod briefing;
 mod commands;
 mod config;
 mod error;
@@ -20,6 +21,7 @@ mod rules;
 mod run;
 mod secrets;
 mod signals;
+mod tasks;
 mod template;
 
 use args::Cli;
@@ -62,6 +64,7 @@ fn dispatch(argv: &[String]) -> Res<i32> {
         Cli::Build(names) => commands::cmd_build(&names, &conf()?),
         Cli::Hide { global, patterns } => commands::cmd_hide(global, &patterns, &conf()?),
         Cli::Hidden => commands::cmd_hidden(&conf()?),
+        Cli::Attach { conn, run, id } => tasks::attach(&conn, &run, &id),
         Cli::Config { key, value, unset } => commands::cmd_config(key.as_deref(), value.as_deref(), unset, &providers),
     }
 }

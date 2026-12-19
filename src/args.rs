@@ -32,6 +32,12 @@ pub(crate) enum Cli {
         patterns: Vec<String>,
     },
     Hidden,
+    /// What a task pane runs; not for people.
+    Attach {
+        conn: String,
+        run: String,
+        id: String,
+    },
     Config {
         key: Option<String>,
         value: Option<String>,
@@ -126,6 +132,11 @@ fn command(harnesses: &[String], providers: &[String], local: &str) -> Command {
         )
         .subcommand(Command::new("hidden").about("Show what would be hidden in this repo"))
         .subcommand(
+            Command::new("attach")
+                .hide(true)
+                .args(["conn", "run", "id"].map(|name| Arg::new(name).required(true))),
+        )
+        .subcommand(
             Command::new("config")
                 .about("Show the settings, or show or change one")
                 .args([key, value, unset]),
@@ -181,6 +192,14 @@ pub(crate) fn parse(
             patterns: strings(sub, "pattern"),
         },
         Some(("hidden", _)) => Cli::Hidden,
+        Some(("attach", sub)) => {
+            let value = |name: &str| sub.get_one::<String>(name).cloned().unwrap_or_default();
+            Cli::Attach {
+                conn: value("conn"),
+                run: value("run"),
+                id: value("id"),
+            }
+        }
         Some(("config", sub)) => Cli::Config {
             key: sub.get_one::<String>("key").cloned(),
             value: sub.get_one::<String>("value").cloned(),
