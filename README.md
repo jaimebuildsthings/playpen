@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="96" alt="playpen icon: a small bot peeking over a wall">
+
 # playpen
 
 `pen` runs a coding agent in a locked-down container on the current git repo.
