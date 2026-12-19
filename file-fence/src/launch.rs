@@ -29,6 +29,10 @@ struct Config {
     /// that the agent sees the project's name in its path.
     #[serde(default = "default_mount")]
     mount: String,
+    /// Files to show although a pattern covers them: `pen` found them
+    /// committed and unchanged.
+    #[serde(default)]
+    shown: Vec<String>,
     /// Folder to start in, relative to the repo root.
     #[serde(default)]
     cwd: String,
@@ -142,6 +146,7 @@ fn c(text: &str) -> CString {
 pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     let config = load(config_path)?;
     let policy = Policy::new(&config.patterns, &config.hidden)?
+        .with_shown(&config.shown)
         .with_git_work(config.git_work)
         .with_git_roots(&config.git_roots);
     // Nothing else runs in this process yet, so changing its environment is safe.

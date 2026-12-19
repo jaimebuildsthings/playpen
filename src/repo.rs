@@ -6,7 +6,7 @@ use crate::error::{fail, Res};
 use crate::paths::{config_dir, config_file, data_dir, expand, home, real};
 use crate::{hex, secrets, SELF_ROOT};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -253,6 +253,144 @@ pub(crate) fn find_hidden_with(root: &Path, files: &[PathBuf]) -> Res<(Vec<secre
         )
     })?;
     Ok((hidden, notes, patterns))
+}
+
+/// git in the repo at `repo`, set up so that the repo cannot start a program.
+fn repo_git(repo: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("--git-dir")
+        .arg(repo.join(".git"))
+        .arg("--work-tree")
+        .arg(repo)
+        // The repo's own config must not get to start a program on the Mac.
+        .args(["-c", "core.fsmonitor=false"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(repo)
+        .stderr(Stdio::null());
+    git
+}
+
+/// The regular files at or below `path`, as paths relative to `root`.
+fn files_below(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let path = root.join(rel);
+    let Ok(info) = path.symlink_metadata() else { return };
+    if info.is_file() {
+        out.push(rel.to_string());
+    } else if info.is_dir() {
+        for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                files_below(root, &format!("{rel}/{name}"), out);
+            }
+        }
+    }
+}
+
+/// Of `files` (relative to the repo), those whose content is exactly what
+/// the repo's last commit holds for that path. Empty when git can't say.
+fn as_committed(repo: &Path, files: &[String]) -> Vec<String> {
+    let Ok(tree) = repo_git(repo).args(["ls-tree", "-r", "-z", "HEAD"]).output() else {
+        return Vec::new();
+    };
+    // Lines are `<mode> blob <hash>\t<path>`. Links and submodules are left out.
+    let committed: HashMap<&str, &str> = std::str::from_utf8(&tree.stdout)
+        .unwrap_or("")
+        .split('\0')
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(head, _)| head.starts_with("100"))
+        .filter_map(|(head, path)| Some((path, head.rsplit(' ').next()?)))
+        .collect();
+    // git reads one path per line, and takes a leading quote as its own.
+    let known: Vec<&String> = files
+        .iter()
+        .filter(|file| committed.contains_key(file.as_str()))
+        .filter(|file| !file.contains(['\n', '\r']) && !file.starts_with('"'))
+        .collect();
+    if known.is_empty() {
+        return Vec::new();
+    }
+    // As the file is on disk: no line-ending or filter conversion, so a file
+    // that git would change on the way in counts as changed.
+    let mut hashing = repo_git(repo);
+    hashing
+        .args(["hash-object", "--no-filters", "--stdin-paths"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let Ok(mut child) = hashing.spawn() else {
+        return Vec::new();
+    };
+    let paths: String = known.iter().map(|file| format!("{file}\n")).collect();
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = stdin.write_all(paths.as_bytes());
+    });
+    let hashed = child.wait_with_output();
+    let _ = writer.join();
+    let Ok(hashed) = hashed else { return Vec::new() };
+    let hashes: Vec<&str> = std::str::from_utf8(&hashed.stdout).unwrap_or("").lines().collect();
+    if !hashed.status.success() || hashes.len() != known.len() {
+        return Vec::new();
+    }
+    known
+        .iter()
+        .zip(hashes)
+        .filter(|(file, hash)| committed[file.as_str()] == *hash)
+        .map(|(file, _)| file.to_string())
+        .collect()
+}
+
+/// Hidden files that are committed and unchanged. The agent can read their
+/// content from the repo's history anyway, so hiding them only makes them
+/// look deleted. They are taken out of `hidden`; a hidden folder that holds
+/// some stays in it, and the fence shows those files and nothing else there.
+///
+/// `repos`: the repos under `root` by folder, "" for `root` itself. A file
+/// the agent got git to list cannot pass: its content must match too.
+pub(crate) fn shown_as_committed(root: &Path, repos: &[String], hidden: &mut Vec<secrets::Hidden>) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for item in hidden.iter() {
+        files_below(root, &item.rel, &mut candidates);
+    }
+    let mut shown = Vec::new();
+    for repo in repos {
+        let prefix = if repo.is_empty() {
+            String::new()
+        } else {
+            format!("{repo}/")
+        };
+        let inside: Vec<String> = candidates
+            .iter()
+            .filter_map(|rel| rel.strip_prefix(&prefix))
+            .map(str::to_string)
+            .collect();
+        if inside.is_empty() || !root.join(repo).join(".git").is_dir() {
+            continue;
+        }
+        shown.extend(
+            as_committed(&root.join(repo), &inside)
+                .into_iter()
+                .map(|rel| format!("{prefix}{rel}")),
+        );
+    }
+    shown.sort();
+    hidden.retain(|item| item.is_dir || !shown.contains(&item.rel));
+    shown
+}
+
+pub(crate) fn print_shown(shown: &[String], limit: usize) {
+    if shown.is_empty() {
+        return;
+    }
+    eprintln!(
+        "playpen: not hidden, as they are committed and unchanged ({}):",
+        shown.len()
+    );
+    for file in shown.iter().take(limit) {
+        eprintln!("  {file}");
+    }
+    if shown.len() > limit {
+        eprintln!("  ... and {} more: see `pen hidden`", shown.len() - limit);
+    }
 }
 
 pub(crate) fn print_hidden(hidden: &[secrets::Hidden], notes: &[String]) {

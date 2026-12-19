@@ -77,8 +77,12 @@ impl Fence {
             let (folder, name) = split(rel);
             let stat =
                 open_folder(root.as_raw_fd(), folder).and_then(|folder| stat_at(folder.as_raw_fd(), &cstring(name)?));
+            // A folder opened up for a shown file is listed as hidden too:
+            // it is refused by name where that applies, not by identity.
             if let Ok(stat) = stat {
-                hidden_ids.insert(identity(&stat));
+                if policy.is_hidden(rel, is_kind(&stat, libc::S_IFDIR)) {
+                    hidden_ids.insert(identity(&stat));
+                }
             }
         }
         Fence {

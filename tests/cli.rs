@@ -173,6 +173,55 @@ fn hidden_lists_gitignored_files_the_agent_can_still_see() {
 }
 
 #[test]
+fn committed_and_unchanged_files_are_not_hidden() {
+    let (dir, conf) = setup("committed", "");
+    git_init(&dir);
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", stderr(&done));
+    };
+    let write = |file: &str, text: &str| {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    for (file, text) in [
+        (".npmrc", "registry=https://example.test\n"),
+        ("deploy/secrets/app.enc.yaml", "encrypted"),
+        ("tpl/.env", "A=template"),
+        ("site.pem", "a public certificate"),
+    ] {
+        write(file, text);
+    }
+    git(&["add", "-f", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    // Changed since the commit, never committed, and only staged: all stay hidden.
+    write("tpl/.env", "A=real");
+    write("deploy/secrets/real.key", "k");
+    write(".env", "S=1");
+    git(&["add", "-f", ".env"]);
+    assert!(pen(&dir, &conf, &["hide", ".npmrc"]).status.success());
+
+    let out = pen(&dir, &conf, &["hidden"]);
+    let stderr = stderr(&out);
+    let (hidden, shown) = stderr.split_once("not hidden, as they are committed").expect(&stderr);
+    let (_, hidden) = hidden.split_once("hidden from the container").expect(&stderr);
+    for file in ["  .env\n", "  tpl/.env\n", "  deploy/secrets/\n"] {
+        assert!(hidden.contains(file), "{file}: {stderr}");
+    }
+    for file in ["  .npmrc\n", "  deploy/secrets/app.enc.yaml\n", "  site.pem\n"] {
+        assert!(shown.contains(file) && !hidden.contains(file), "{file}: {stderr}");
+    }
+    assert!(!shown.contains("real.key") && !shown.contains(".env"), "{stderr}");
+}
+
+#[test]
 fn config_shows_and_changes_settings() {
     let (dir, conf) = setup("config", "# mine\nharness = pi # default\n");
     let run = |args: &[&str]| pen(&dir, &conf, args);

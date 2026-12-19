@@ -137,6 +137,9 @@ never talks to Rex; it only names the pane, at most 16 per run.
   `*.key`, `credentials.json` and `secrets/` don't exist for the agent, at
   any depth and in any spelling, including symlink targets and hard links.
   They are listed at launch; if anything can't be checked, nothing starts.
+  One that is committed and unchanged stays visible, and is listed too: its
+  content is in the repo's history, which the agent can read anyway. Changed,
+  untracked or only staged, it is hidden.
 - **Network:** the agent can reach only the gateway container, which forwards
   to the one selected model provider (see `gateway/README.md`). With
   `--internet` it also proxies HTTP/HTTPS to public addresses only: no LAN,

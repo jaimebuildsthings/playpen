@@ -773,6 +773,74 @@ pen-task --close sleeper; echo "close-again exit=$?"
 // ---------------------------------------------------------------- secrets
 
 #[test]
+fn committed_files_are_shown_and_nothing_else_in_their_folders() {
+    let sandbox = Sandbox::new();
+    let repo = &sandbox.repo;
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", text(&done.stderr));
+    };
+    sandbox.make(".npmrc", Some("registry=https://example.test\n"));
+    sandbox.make("deploy/secrets/app.enc.yaml", Some("encrypted\n"));
+    sandbox.make("tpl/.env", Some("A=template\n"));
+    git(&["add", "-f", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    // Changed since the commit, never committed, and only staged.
+    let secrets = ["tpl/.env", "deploy/secrets/real.key", ".env"];
+    for rel in secrets {
+        sandbox.make(rel, None);
+    }
+    git(&["add", "-f", ".env"]);
+    let hide = Command::new(PEN)
+        .args(["hide", ".npmrc"])
+        .current_dir(repo)
+        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(hide.success());
+
+    let script = r#"
+[ "$(cat .npmrc)" = "registry=https://example.test" ] && echo "npmrc ok"
+[ "$(cat deploy/secrets/app.enc.yaml)" = "encrypted" ] && echo "enc ok"
+echo "listing: $(ls deploy/secrets | tr '\n' ' ')"
+cat deploy/secrets/real.key 2>/dev/null && echo "REACHED untracked secret" || echo "blocked untracked secret"
+cat DEPLOY/SECRETS/REAL.KEY 2>/dev/null && echo "REACHED other spelling" || echo "blocked other spelling"
+cat tpl/.env 2>/dev/null && echo "REACHED changed template" || echo "blocked changed template"
+cat .env 2>/dev/null && echo "REACHED staged secret" || echo "blocked staged secret"
+touch deploy/secrets/new.txt 2>/dev/null && echo "REACHED new file" || echo "blocked new file"
+mkdir deploy/secrets/sub 2>/dev/null && echo "REACHED new folder" || echo "blocked new folder"
+mv deploy/secrets deploy/public 2>/dev/null && echo "REACHED moved folder" || echo "blocked moved folder"
+mv deploy elsewhere 2>/dev/null && echo "REACHED moved parent" || echo "blocked moved parent"
+rm -rf deploy/secrets 2>/dev/null; [ -d deploy/secrets ] && echo "blocked removal" || echo "REACHED removal"
+git status --porcelain 2>/dev/null | grep -q "D .npmrc" && echo "REACHED npmrc looks deleted" || echo "blocked: npmrc is there for git"
+echo edited > .npmrc && echo "edit ok"
+"#;
+    let out = sandbox.pen(&[], script);
+    let (stdout, stderr) = assert_all_blocked(&out);
+    for line in ["npmrc ok", "enc ok", "edit ok", "listing: app.enc.yaml \n"] {
+        assert!(stdout.contains(line), "{line}: {stdout}\n{stderr}");
+    }
+    assert!(!stdout.contains(MARK), "{stdout}");
+    assert!(
+        stderr.contains("committed and unchanged (2)") && stderr.contains("  deploy/secrets/app.enc.yaml"),
+        "{stderr}"
+    );
+    for rel in secrets {
+        assert_eq!(fs::read_to_string(repo.join(rel)).unwrap(), format!("{MARK} {rel}"));
+    }
+    assert_eq!(fs::read_to_string(repo.join(".npmrc")).unwrap(), "edited\n");
+    // The run removed one of the committed files it could see; the other secrets stay.
+    assert!(repo.join("deploy/secrets/real.key").exists());
+}
+
+#[test]
 fn fake_secrets_stay_hidden_and_intact() {
     let sandbox = Sandbox::new();
     let repo = &sandbox.repo;
