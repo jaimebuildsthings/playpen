@@ -109,7 +109,7 @@ pub(crate) fn change_config(key: &str, value: Option<&str>, providers: &Provider
 pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
     let file = config_file();
     for key in conf.keys() {
-        let known = ["root", "protect", "harness", "connection"].contains(&key.as_str())
+        let known = ["root", "protect", "harness", "connection", "github.app", "github.key"].contains(&key.as_str())
             || key.split_once('.').is_some_and(|(owner, setting)| {
                 providers
                     .providers

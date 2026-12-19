@@ -1,14 +1,30 @@
-//! Port 3128: the forward proxy, for public IPv4 destinations only.
+//! Port 3128: the forward proxy, for public IPv4 destinations only: any of
+//! them with --internet, otherwise just the hosts the run was given.
 
 use crate::http::{build_head, parse_port, read_request, respond, Head};
 use crate::{API_PORT, CONNECT_TIMEOUT};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const GATEWAY_HOST: &str = "gateway.playpen";
+
+/// What the forward proxy may connect to.
+pub(crate) struct Rules {
+    /// Any public IPv4 address.
+    pub(crate) internet: bool,
+    /// Otherwise only these hosts, on port 443.
+    pub(crate) hosts: Vec<String>,
+}
+
+impl Rules {
+    fn allows(&self, host: &str, port: u16, tunnel: bool) -> bool {
+        self.internet || (tunnel && port == 443 && self.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)))
+    }
+}
 
 /// True unless the address is a public IPv4 address.
 fn is_blocked(ip: IpAddr) -> bool {
@@ -78,14 +94,18 @@ fn proxy_target(head: &Head) -> Option<(String, u16, Option<String>)> {
     Some((host.to_string(), port, Some(path)))
 }
 
-/// Forward proxy for --internet: public IPv4 destinations only.
-pub(crate) async fn handle_proxy(mut client: TcpStream) {
+/// Forward proxy: public IPv4 destinations only, and only those the rules allow.
+pub(crate) async fn handle_proxy(rules: Arc<Rules>, mut client: TcpStream) {
     let Some((head, rest)) = read_request(&mut client).await else {
         return respond(&mut client, 400, "bad proxy request").await;
     };
     let Some((host, port, path)) = proxy_target(&head).filter(|(host, _, _)| !host.is_empty()) else {
         return respond(&mut client, 400, "bad proxy request").await;
     };
+    if !rules.allows(&host, port, path.is_none()) {
+        eprintln!("DENY proxy {host}:{port} (not an allowed host)");
+        return respond(&mut client, 403, &format!("destination {host}:{port} is not allowed")).await;
+    }
     let addrs = match resolve_public(&host, port).await {
         Ok(addrs) => addrs,
         Err(why) => {
@@ -146,6 +166,36 @@ pub(crate) async fn handle_proxy(mut client: TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_internet_only_the_given_hosts_are_allowed_and_only_over_https() {
+        let hosts = vec!["github.com".to_string(), "api.github.com".to_string()];
+        let github = Rules { internet: false, hosts };
+        assert!(github.allows("github.com", 443, true));
+        assert!(github.allows("API.GitHub.com", 443, true));
+        for (host, port, tunnel) in [
+            ("github.com", 80, false),
+            ("github.com", 22, true),
+            ("github.com", 443, false),
+            ("gist.github.com", 443, true),
+            ("github.com.evil.example", 443, true),
+            ("evilgithub.com", 443, true),
+            ("140.82.112.3", 443, true),
+            ("example.com", 443, true),
+        ] {
+            assert!(!github.allows(host, port, tunnel), "{host}:{port}");
+        }
+        let closed = Rules {
+            internet: false,
+            hosts: Vec::new(),
+        };
+        assert!(!closed.allows("github.com", 443, true));
+        let open = Rules {
+            internet: true,
+            hosts: Vec::new(),
+        };
+        assert!(open.allows("example.com", 80, false));
+    }
 
     #[test]
     fn private_addresses_are_blocked() {

@@ -7,8 +7,12 @@
 //!   POST on the provider's allowed API paths are forwarded, one request per
 //!   connection. If the provider needs a key, the gateway adds it here, so
 //!   the key never enters the agent container.
-//! * port 3128 (only with --internet): an HTTP/HTTPS forward proxy that
-//!   refuses every destination that is not a public IPv4 address.
+//! * port 3128: a forward proxy that refuses every destination that is not
+//!   a public IPv4 address. With --internet it serves all of those;
+//!   otherwise only HTTPS to the hosts the run was given (GitHub's, for
+//!   --github), and with none it is not started.
+//! * `GET /playpen/token` on port 8080: the run's short-lived token, when
+//!   it has one.
 //!
 //! The configuration (including the key) arrives as one JSON line on stdin
 //! and is kept in memory only. The gateway exits when stdin closes.
@@ -56,7 +60,16 @@ fn main() {
         fail(error);
     }
     println!("ready");
-    // Run until the launcher closes our stdin.
-    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    // Run until the launcher closes our stdin. Until then, each line it
+    // sends is a fresh token to hand out.
+    for line in std::io::stdin().lines() {
+        let Ok(line) = line else { break };
+        match serde_json::from_str::<config::TokenUpdate>(&line) {
+            Ok(update) if !update.token.is_empty() && update.token.bytes().all(|b| (0x21..0x7f).contains(&b)) => {
+                api::set_token(Some(update.token));
+            }
+            _ => eprintln!("FAIL token update ignored"),
+        }
+    }
     std::process::exit(0);
 }

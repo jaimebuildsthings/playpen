@@ -5,11 +5,13 @@ use super::attr::{attr, is_kind, kind_of};
 use super::sys::{self, cstring, open_exact, read_folder, stat_at, Res};
 use super::tables::Handle;
 use super::{join, Fence, Place};
-use crate::policy::valid_name;
+use crate::gitconfig;
+use crate::policy::{in_git, valid_name};
 use fuser::{Errno, FileAttr, FileHandle, FileType, INodeNo, RenameFlags, TimeOrNow};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
-use std::os::fd::AsRawFd;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -122,6 +124,10 @@ impl Fence {
             return Err(Errno::EINVAL);
         };
         self.do_make(parent, link_name, false, |place| {
+            // A link in `.git` could stand in for a folder that holds a config.
+            if in_git(&place.rel) {
+                return Err(Errno::EPERM);
+            }
             sys::make_symlink(&target, &place.folder, &place.c_name)
         })
     }
@@ -156,6 +162,27 @@ impl Fence {
             return Err(Errno::EBUSY);
         }
         let to = self.place(new_parent, new_name, Errno::EACCES)?;
+        let plain_file = is_kind(&stat, libc::S_IFREG);
+        if self.policy.git_work()
+            && flags.is_empty()
+            && plain_file
+            && from.folder_rel == ".git"
+            && to.rel == ".git/config"
+        {
+            // How git saves its config: a finished file renamed onto it.
+            self.replace_git_config(&from, &to)?;
+            self.tables().renamed(parent.0, &from.name, new_parent.0, &to.name);
+            self.changed(&from.folder_rel);
+            return Ok(());
+        }
+        if in_git(&to.rel) && !plain_file {
+            // A folder or link moved into place could bring a config or hooks
+            // with it. git itself only moves folders of refs and their logs.
+            let refs = [".git/refs/", ".git/logs/"].iter().any(|safe| to.rel.starts_with(safe));
+            if !(is_dir && refs && in_git(&from.rel)) {
+                return Err(Errno::EPERM);
+            }
+        }
         self.creatable(&to.rel, is_dir)?;
         if self.names(&to.folder_rel, &to.folder)?.contains(&to.name) {
             // Replacing that exact name: it must not be a hidden file under a plain name.
@@ -189,6 +216,47 @@ impl Fence {
         }
         self.tables().renamed(parent.0, &from.name, new_parent.0, &to.name);
         Ok(())
+    }
+
+    /// Replace `.git/config` (`to`) with the file `from`, if `gitconfig`
+    /// accepts the change. What is installed is a copy made here, so the
+    /// agent cannot alter it through a handle it kept on its own file.
+    fn replace_git_config(&self, from: &Place, to: &Place) -> Res<()> {
+        let read = |folder: &OwnedFd, name: &std::ffi::CStr| -> Res<(String, libc::stat)> {
+            let exact = open_exact(folder.as_raw_fd(), name)?;
+            let stat = stat_at(exact.as_raw_fd(), c"")?;
+            if !is_kind(&stat, libc::S_IFREG) || stat.st_size > 1 << 20 {
+                return Err(Errno::EACCES);
+            }
+            let mut text = String::new();
+            File::from(sys::reopen(&exact, libc::O_RDONLY | libc::O_CLOEXEC)?)
+                .read_to_string(&mut text)
+                .map_err(|_| Errno::EACCES)?;
+            Ok((text, stat))
+        };
+        let (new, _) = read(&from.folder, &from.c_name)?;
+        let (old, old_stat) = read(&to.folder, &to.c_name)?;
+        if !gitconfig::change_allowed(&old, &new) {
+            return Err(Errno::EACCES);
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos();
+        let temporary = cstring(&format!(".file-fence-config-{}-{nanos}", std::process::id()))?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mode = (old_stat.st_mode & 0o777) as u32;
+        let copy = sys::create_file(to.folder.as_raw_fd(), &temporary, flags, mode)?;
+        let installed = File::from(copy)
+            .write_all(new.as_bytes())
+            .map_err(Errno::from)
+            .and_then(|()| sys::rename(&to.folder, &temporary, &to.folder, &to.c_name, 0));
+        if let Err(error) = installed {
+            let _ = sys::remove(&to.folder, &temporary, false);
+            return Err(error);
+        }
+        // The agent's file has served its purpose; to git this was a rename.
+        sys::remove(&from.folder, &from.c_name, false)
     }
 
     pub(super) fn do_open(&self, ino: INodeNo, flags: i32) -> Res<FileHandle> {

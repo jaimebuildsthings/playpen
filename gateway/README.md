@@ -8,9 +8,12 @@ on the agent's closed network and on one with a way out.
   else gets a 403.
 - **Port 3128, only with `--internet`:** an HTTP/HTTPS proxy that refuses
   every destination that isn't a public IPv4 address.
+- **With `--github`:** port 3128 accepts HTTPS (`CONNECT` on port 443) to
+  GitHub's hosts only, and `GET /playpen/token` on port 8080 answers with
+  the run's GitHub token.
 
 `pen` sends its settings and the key as one JSON line on stdin; nothing is
-written to disk. It exits when `pen` closes that pipe. Refused requests are
+written to disk. Later lines on stdin replace the GitHub token. It exits when `pen` closes that pipe. Refused requests are
 logged as `DENY` lines in `~/.local/share/playpen/logs/`.
 
 It is compiled inside its image (`Containerfile`), so it needs no Rust

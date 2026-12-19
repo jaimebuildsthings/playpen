@@ -21,7 +21,7 @@ mod ops;
 mod sys;
 mod tables;
 
-use crate::policy::{in_git, valid_name, Policy};
+use crate::policy::{valid_name, Policy};
 use attr::{attr, identity, is_kind};
 use fuser::{Errno, FileAttr, FileHandle, INodeNo};
 use std::collections::HashSet;
@@ -190,9 +190,9 @@ impl Fence {
         Ok(attr(&stat, ino))
     }
 
-    /// Refuse to change `.git` or anything in it.
+    /// Refuse to change what git rules keep shut: see `Policy::locked`.
     fn writable(&self, rel: &str) -> Res<()> {
-        if in_git(rel) {
+        if self.policy.locked(rel) {
             Err(Errno::EROFS)
         } else {
             Ok(())

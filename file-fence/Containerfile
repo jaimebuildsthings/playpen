@@ -1,10 +1,19 @@
 FROM docker.io/library/rust:1-alpine AS build
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev curl
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 RUN cargo build --release --locked
+# The latest GitHub CLI, for --github runs. `gh` on the agent's path is the
+# fence under that name: it gets the run's token, then runs this one.
+RUN arch=$(uname -m | sed 's/aarch64/arm64/; s/x86_64/amd64/') \
+ && version=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest | sed 's|.*/tag/v||') \
+ && curl -fsSL "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_${arch}.tar.gz" | tar -xz -C /tmp \
+ && mkdir -p /out/libexec /out/bin \
+ && cp "/tmp/gh_${version}_linux_${arch}/bin/gh" /out/libexec/gh \
+ && cp /src/target/release/file-fence /out/file-fence \
+ && ln -s ../file-fence /out/bin/gh
 
 FROM scratch
-COPY --from=build /src/target/release/file-fence /file-fence
+COPY --from=build /out/ /
 ENTRYPOINT ["/file-fence"]

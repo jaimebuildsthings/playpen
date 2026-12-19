@@ -15,6 +15,13 @@ pub(crate) struct Config {
     pub(crate) internet: bool,
     /// Only peers in this IPv4 range (a.b.c.d/n) are served.
     pub(crate) clients: Option<String>,
+    /// Hosts the forward proxy connects to (port 443 only) when `internet`
+    /// is off. With none, and no `internet`, there is no forward proxy.
+    #[serde(default)]
+    pub(crate) hosts: Vec<String>,
+    /// A short-lived token given to the agent when it asks for it. Lines
+    /// on stdin after the config replace it.
+    pub(crate) token: Option<String>,
 }
 
 /// The one model provider the reverse proxy forwards to.
@@ -29,6 +36,13 @@ pub(crate) struct Route {
     /// Values the gateway adds to comma-separated request headers, by header.
     #[serde(default)]
     pub(crate) append: BTreeMap<String, String>,
+}
+
+/// A line on stdin after the config: the token to hand out from now on.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TokenUpdate {
+    pub(crate) token: String,
 }
 
 /// Where the provider is, parsed from `Route::upstream`.
@@ -118,6 +132,22 @@ pub(crate) fn validate(config: &Config) -> Result<Upstream, String> {
         }
         _ => return Err("auth_header and auth_format go together".to_string()),
     }
+    let hostname = |host: &String| {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    };
+    if !config.hosts.iter().all(hostname) {
+        return Err("bad proxy host".to_string());
+    }
+    if config
+        .token
+        .as_ref()
+        .is_some_and(|token| token.is_empty() || !clean(token))
+    {
+        return Err("bad token".to_string());
+    }
     for (header, value) in &route.append {
         if !is_token(header) || value.is_empty() || value.contains(',') || !clean(value) {
             return Err(format!("bad appended header {header:?}"));
@@ -142,6 +172,8 @@ impl Config {
             key: Some("REAL-KEY".to_string()),
             internet,
             clients: None,
+            hosts: Vec::new(),
+            token: None,
         }
     }
 }
@@ -169,6 +201,12 @@ mod tests {
         assert!(serde_json::from_str::<Config>(&appended).is_ok_and(|c| validate(&c).is_ok()));
         let bad = appended.replace("oauth-2025-04-20", "a,b");
         assert!(serde_json::from_str::<Config>(&bad).is_ok_and(|c| validate(&c).is_err()));
+        let github = full.replace(r#""clients""#, r#""hosts":["github.com"],"token":"ghs_abc","clients""#);
+        assert!(serde_json::from_str::<Config>(&github).is_ok_and(|c| validate(&c).is_ok()));
+        let bad_host = github.replace("github.com", "github.com/x");
+        assert!(serde_json::from_str::<Config>(&bad_host).is_ok_and(|c| validate(&c).is_err()));
+        assert!(serde_json::from_str::<TokenUpdate>(r#"{"token":"t"}"#).is_ok());
+        assert!(serde_json::from_str::<TokenUpdate>(r#"{"token":"t","key":"k"}"#).is_err());
         let nested = r#"{"route":{"name":"x","upstream":"http://h:1","paths":["/v1/"],"path":"/"},"key":null}"#;
         assert!(serde_json::from_str::<Config>(nested).is_err());
     }

@@ -17,6 +17,9 @@ name, and a Mac disk also answers to other spellings (`.ENV` opens `.env`).
 - **Checked by identity too.** Files hidden at launch are also refused by
   device and inode, so a hard link or symlink to one doesn't work.
 - **`.git` is read-only**, at any depth, and no new `.git` can be created.
+  With `git_work` the repo's own `.git` is writable, apart from what git
+  runs or obeys: `hooks`, and `config`, which may only gain branches and
+  github.com remotes (checked when git renames `config.lock` into place).
 - **No hard links**, and the fence itself never follows a symlink.
 - Everything else is passed to the repo unchanged, live.
 
@@ -41,10 +44,14 @@ inside, and its `/proc` entries are closed to the agent.
 
 `file-fence fill` writes a run's read-only config files into a volume.
 
+For `--github` runs the image also holds the GitHub CLI. `gh` on the agent's
+path is this binary: it asks the gateway for the run's token, then runs the
+real one. `file-fence git-credential` gives git the same token.
+
 ## Config (`/playpen.json`)
 
 ```json
-{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder" }
+{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder", "git_work": false }
 ```
 
 ## Limits

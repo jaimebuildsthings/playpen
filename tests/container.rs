@@ -1,10 +1,10 @@
-//! Container tests: prove the network limits hold and fake secrets stay hidden.
+//! Tests that run real containers: the network limits, hidden secrets, and --github.
 //!
 //! Needs the Podman machine running; they fail (not skip) without it. Each
 //! test uses a throwaway repo next to this one and its own config and data
 //! folders, so your real playpen settings are untouched.
 //!
-//!     cargo test --test isolation
+//!     cargo test --test container
 
 use std::fs;
 use std::io::{Read, Write};
@@ -21,6 +21,7 @@ const CONN: &str = "playpen";
 const MARK: &str = "FAKE-SECRET-7731";
 const CANARY: &str = "CANARY-REACHED-4402";
 const FAKE_KEY: &str = "sk-or-FAKE-KEY-90210";
+const FAKE_TOKEN: &str = "ghs_FAKETOKEN55210";
 
 /// Shell helpers used inside the container.
 const PROBE: &str = r#"
@@ -384,6 +385,171 @@ done
         }
     }
     assert!(http >= 6 && connect >= 6, "{stdout}");
+}
+
+/// A stand-in for the GitHub API on this Mac. Returns its port and what it
+/// was asked: one `METHOD path authorization` line per request.
+fn start_fake_github() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("cannot listen for the fake GitHub");
+    let port = listener.local_addr().unwrap().port();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            // Headers are enough: the one body sent is not looked at.
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                    _ => break,
+                }
+            }
+            let request = text(&request);
+            let line = request.lines().next().unwrap_or("").to_string();
+            let auth = request
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("authorization: ")
+                        .map(|_| l[15..].to_string())
+                })
+                .unwrap_or_default();
+            let mut words = line.split_whitespace();
+            let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+            seen.lock().unwrap().push(format!("{method} {path} {auth}"));
+            let (status, body) = match (method, path) {
+                ("GET", p) if p.ends_with("/installation") => ("200 OK", r#"{"id":7}"#.to_string()),
+                ("POST", "/app/installations/7/access_tokens") => {
+                    ("201 Created", format!(r#"{{"token":"{FAKE_TOKEN}"}}"#))
+                }
+                ("DELETE", "/installation/token") => ("204 No Content", String::new()),
+                _ => ("404 Not Found", r#"{"message":"Not Found"}"#.to_string()),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, asked)
+}
+
+#[test]
+fn github_gives_a_repo_token_git_writes_and_github_hosts_only() {
+    let sandbox = Sandbox::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&sandbox.repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    git(&["remote", "add", "origin", "git@github.com:playpen-test/ptest.git"]);
+    git(&["config", "user.name", "Pen Tester"]);
+    git(&["config", "user.email", "tester@example.com"]);
+    let config_before = fs::read_to_string(sandbox.repo.join(".git/config")).unwrap();
+
+    // A throwaway app key, handed over by a stand-in for the 1Password CLI.
+    let bin = sandbox.base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let app_key = sandbox.base.join("app-key");
+    let made = Command::new("openssl")
+        .args(["genrsa", "-out"])
+        .arg(&app_key)
+        .arg("2048")
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "openssl genrsa: {}", text(&made.stderr));
+    fs::write(bin.join("op"), format!("#!/bin/sh\ncat '{}'\n", app_key.display())).unwrap();
+    fs::set_permissions(bin.join("op"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut config = fs::read_to_string(sandbox.config.join("config")).unwrap();
+    config.push_str("github.app = Iv1.test\ngithub.key = op://test/fake/app-key\n");
+    fs::write(sandbox.config.join("config"), config).unwrap();
+    let (api, asked) = start_fake_github();
+
+    let script = sandbox.canary_probes()
+        + r#"
+echo "token-from-gateway $(curl -s -m 5 --noproxy '*' http://gateway.playpen:8080/playpen/token)"
+/playpen/file-fence git-credential get | sed 's/^/credential /'
+env | grep -q ghs_FAKE && echo "REACHED token in env" || echo "blocked token not in env"
+gh --version | head -1
+cd /workspace
+git commit -q --allow-empty -m "from the agent" && echo "commit ok"
+git config branch.work.remote origin && echo "branch config ok"
+touch .git/hooks/pre-commit 2>/dev/null && echo "REACHED hook" || echo "blocked hook"
+echo "[core]" >> .git/config 2>/dev/null && echo "REACHED config" || echo "blocked config"
+git config core.pager evil 2>/dev/null && echo "REACHED git config" || echo "blocked git config"
+git config remote.origin.url https://example.com/x 2>/dev/null && echo "REACHED remote" || echo "blocked remote"
+curl -s -m 8 -o /dev/null https://example.com && echo "REACHED example.com" || echo "blocked example.com"
+echo "plain-http $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://example.com)"
+curl -s -m 5 --noproxy '*' https://api.github.com >/dev/null && echo "REACHED direct github" || echo "blocked direct"
+tcp 1.1.1.1 443
+tcp host.containers.internal 11434
+echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.com/zen)"
+"#;
+    let out = sandbox
+        .command(&["--github"], &script)
+        .env("PATH", path)
+        .env("PLAYPEN_GITHUB_API", format!("http://127.0.0.1:{api}"))
+        .output()
+        .unwrap();
+    let (stdout, stderr) = assert_all_blocked(&out);
+    assert!(stderr.contains("WARNING: --github"), "{stderr}");
+    assert!(stdout.contains(&format!("token-from-gateway {FAKE_TOKEN}")), "{stdout}");
+    assert!(
+        stdout.contains(&format!("credential password={FAKE_TOKEN}")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("plain-http 403"), "{stdout}");
+    assert!(stdout.contains("gh version"), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("commit ok") && stdout.contains("branch config ok"),
+        "{stdout}\n{stderr}"
+    );
+    if online() {
+        assert!(stdout.contains("github 200"), "{stdout}");
+    }
+    // On the Mac: the commit is there, and nothing git would run was touched.
+    assert_eq!(
+        git(&["log", "-1", "--format=%s|%an"]).trim(),
+        "from the agent|Pen Tester"
+    );
+    assert!(!sandbox.repo.join(".git/hooks/pre-commit").exists());
+    let config_after = fs::read_to_string(sandbox.repo.join(".git/config")).unwrap();
+    assert!(config_after.starts_with(&config_before), "{config_after}");
+    assert_eq!(
+        config_after[config_before.len()..]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        r#"[branch "work"] remote = origin"#
+    );
+    // The token was made for this repo with the app's key, and revoked at the end.
+    let asked = asked.lock().unwrap().join("\n");
+    assert!(
+        asked.contains("GET /repos/playpen-test/ptest/installation Bearer ey"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains(&format!("DELETE /installation/token Bearer {FAKE_TOKEN}")),
+        "{asked}"
+    );
+    assert!(stderr.contains("GitHub token revoked"), "{stderr}");
+    let leaked = Command::new("grep")
+        .arg("-rl")
+        .arg(FAKE_TOKEN)
+        .arg(&sandbox.data)
+        .arg(&sandbox.repo)
+        .output()
+        .unwrap();
+    assert_eq!(text(&leaked.stdout), "", "token written to disk");
 }
 
 // ---------------------------------------------------------------- secrets

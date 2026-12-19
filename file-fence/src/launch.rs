@@ -27,6 +27,9 @@ struct Config {
     /// Folder to start in, relative to the repo root.
     #[serde(default)]
     cwd: String,
+    /// Let the agent change the repo's `.git`, except what git would run.
+    #[serde(default)]
+    git_work: bool,
 }
 
 /// An unused `prctl` argument. The kernel reads each one as a full-width
@@ -49,7 +52,14 @@ fn c(text: &str) -> CString {
 pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;
     let config: Config = serde_json::from_str(&text).map_err(|e| format!("bad config: {e}"))?;
-    let policy = Policy::new(&config.patterns, &config.hidden)?;
+    let policy = Policy::new(&config.patterns, &config.hidden)?.with_git_work(config.git_work);
+    if config.git_work {
+        // Put the `gh` that asks the gateway for its token first on the path.
+        // Nothing else runs in this process yet, so changing its environment is safe.
+        let rest = std::env::var("PATH")
+            .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string());
+        std::env::set_var("PATH", format!("/playpen/bin:{rest}"));
+    }
 
     let root = open_repo()?;
     let device = mount_fence()?;

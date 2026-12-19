@@ -1,0 +1,299 @@
+//! `--github`: a GitHub token for the run that works on this repo only.
+//!
+//! A GitHub App's private key (from 1Password, kept in this process) signs a
+//! request for an installation token limited to the repo. The gateway hands
+//! that token to the agent's `gh` and git. It is replaced before it expires
+//! and revoked when the run ends.
+
+use crate::config::Conf;
+use crate::error::{fail, Fail, Res};
+use crate::paths::config_file;
+use crate::providers::read_key;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::Path;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The only hosts the agent can reach through the gateway's proxy.
+pub(crate) const HOSTS: [&str; 2] = ["github.com", "api.github.com"];
+
+/// Tokens last an hour; a new one is made this long after the last.
+const REFRESH: Duration = Duration::from_secs(50 * 60);
+const RETRY: Duration = Duration::from_secs(60);
+
+/// What is needed to make tokens for one repo.
+pub(crate) struct App {
+    api: String,
+    id: String,
+    key: EncodingKey,
+    owner: String,
+    repo: String,
+}
+
+/// `owner` and `repo` from a github.com remote URL.
+fn parse_remote(url: &str) -> Option<(String, String)> {
+    let rest = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let (owner, repo) = rest.strip_suffix(".git").unwrap_or(rest).split_once('/')?;
+    let plain = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name != "."
+            && name != ".."
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    (plain(owner) && plain(repo)).then(|| (owner.to_string(), repo.to_string()))
+}
+
+/// One value from the repo's git config (or the user's own), if set.
+fn git_config(root: &Path, name: &str) -> Option<String> {
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .args(["config", "--get", name])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !value.is_empty()).then_some(value)
+}
+
+/// The name and email commits are made with here, for the agent's commits.
+pub(crate) fn identity(root: &Path) -> Vec<(String, String)> {
+    ["user.name", "user.email"]
+        .iter()
+        .filter_map(|name| Some((name.to_string(), git_config(root, name)?)))
+        .collect()
+}
+
+impl App {
+    /// Read the settings, the repo's `origin` and the app's key.
+    pub(crate) fn load(conf: &Conf, root: &Path) -> Res<App> {
+        let Some(id) = conf.get("github.app").filter(|id| !id.is_empty()) else {
+            return Err(fail!(
+                "--github needs a GitHub App (see the README). Add to {}:\n  \
+                 github.app = <the app's client ID>\n  github.key = op://<vault>/<item>/<its private key>",
+                config_file().display()
+            ));
+        };
+        let remote = git_config(root, "remote.origin.url")
+            .ok_or_else(|| fail!("--github: this repo has no `origin` remote."))?;
+        let (owner, repo) =
+            parse_remote(&remote).ok_or_else(|| fail!("--github: `origin` ({remote}) is not a github.com repo."))?;
+        let pem = read_key("github", conf)?;
+        let key = EncodingKey::from_rsa_pem(pem.as_bytes())
+            .map_err(|_| fail!("--github: `github.key` is not a GitHub App private key (a .pem file's content)."))?;
+        // Tests point this at a stand-in.
+        let api = std::env::var("PLAYPEN_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".to_string());
+        Ok(App {
+            api,
+            id: id.clone(),
+            key,
+            owner,
+            repo,
+        })
+    }
+
+    pub(crate) fn repo(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    /// Call the GitHub API. Returns the status and the answer.
+    fn call(&self, method: &str, path: &str, bearer: &str, body: Option<Value>) -> Res<(u16, Value)> {
+        let request = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .request(method, &format!("{}{path}", self.api))
+            .set("Authorization", &format!("Bearer {bearer}"))
+            .set("Accept", "application/vnd.github+json")
+            .set("X-GitHub-Api-Version", "2022-11-28")
+            .set("User-Agent", "playpen");
+        let answer = match body {
+            Some(body) => request.send_string(&body.to_string()),
+            None => request.call(),
+        };
+        let response = match answer {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(error) => return Err(fail!("GitHub could not be reached: {error}")),
+        };
+        let status = response.status();
+        let text = response.into_string().unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    }
+
+    /// A new token that works on this repo only.
+    fn mint(&self) -> Res<String> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let claims = json!({ "iat": now.saturating_sub(60), "exp": now + 540, "iss": self.id });
+        let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
+            .map_err(|e| fail!("--github: could not sign with the app's key: {e}"))?;
+        let said = |answer: &Value| answer["message"].as_str().unwrap_or("no reason given").to_string();
+
+        let path = format!("/repos/{}/{}/installation", self.owner, self.repo);
+        let (status, answer) = self.call("GET", &path, &jwt, None)?;
+        let installation = match (status, answer["id"].as_u64()) {
+            (200, Some(id)) => id,
+            (404, _) => return Err(fail!("--github: the GitHub App is not installed on {}.", self.repo())),
+            (401, _) => {
+                return Err(fail!(
+                    "--github: GitHub refused the app's key ({}). Check `github.app` and `github.key`.",
+                    said(&answer)
+                ))
+            }
+            _ => return Err(fail!("--github: GitHub answered {status}: {}", said(&answer))),
+        };
+        let path = format!("/app/installations/{installation}/access_tokens");
+        let (status, answer) = self.call("POST", &path, &jwt, Some(json!({ "repositories": [self.repo] })))?;
+        match answer["token"].as_str() {
+            // It goes to the gateway as one line of JSON, then into HTTP headers.
+            Some(token) if status == 201 && !token.is_empty() && token.chars().all(|c| c.is_ascii_graphic()) => {
+                Ok(token.to_string())
+            }
+            _ => Err(fail!("--github: GitHub gave no token ({status}: {}).", said(&answer))),
+        }
+    }
+
+    fn revoke(&self, token: &str) -> bool {
+        matches!(self.call("DELETE", "/installation/token", token, None), Ok((204, _)))
+    }
+}
+
+/// The run's tokens. Dropping it revokes them.
+pub(crate) struct Access {
+    app: Arc<App>,
+    /// Tokens that may still work: the current one and the one before.
+    live: Arc<Mutex<Vec<String>>>,
+    refresher: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+}
+
+fn locked(live: &Mutex<Vec<String>>) -> std::sync::MutexGuard<'_, Vec<String>> {
+    live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Access {
+    /// Make the first token.
+    pub(crate) fn open(app: App) -> Res<(Access, String)> {
+        let token = app.mint()?;
+        let access = Access {
+            app: Arc::new(app),
+            live: Arc::new(Mutex::new(vec![token.clone()])),
+            refresher: None,
+        };
+        Ok((access, token))
+    }
+
+    /// Until this is dropped, send the gateway (over its stdin) a new token
+    /// before each one expires.
+    pub(crate) fn keep_fresh(&mut self, mut gateway: ChildStdin) {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (app, live) = (Arc::clone(&self.app), Arc::clone(&self.live));
+        let thread = std::thread::spawn(move || {
+            // Wall-clock time, checked often: a sleeping Mac's timers stand still.
+            let mut due = SystemTime::now() + REFRESH;
+            while stopped.recv_timeout(Duration::from_secs(20)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if SystemTime::now() < due {
+                    continue;
+                }
+                match app.mint() {
+                    Ok(token) => {
+                        let line = json!({ "token": token }).to_string();
+                        let sent = writeln!(gateway, "{line}").and_then(|()| gateway.flush());
+                        let mut live = locked(&live);
+                        live.push(token);
+                        if live.len() > 2 {
+                            live.remove(0); // expired by now
+                        }
+                        if sent.is_err() {
+                            return; // the gateway is gone, and the run with it
+                        }
+                        due = SystemTime::now() + REFRESH;
+                    }
+                    Err(Fail(why)) => {
+                        eprint!("\r\nplaypen: the GitHub token was not renewed, trying again in a minute. {why}\r\n");
+                        due = SystemTime::now() + RETRY;
+                    }
+                }
+            }
+        });
+        self.refresher = Some((stop, thread));
+    }
+}
+
+impl Drop for Access {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.refresher.take() {
+            drop(stop);
+            // A refresher that panicked has nothing more to hand over.
+            let _ = thread.join();
+        }
+        let tokens = std::mem::take(&mut *locked(&self.live));
+        // Only the newest is sure to be still valid.
+        let revoked = tokens
+            .iter()
+            .rev()
+            .map(|token| self.app.revoke(token))
+            .collect::<Vec<_>>();
+        if revoked.first() == Some(&true) {
+            eprintln!("playpen: GitHub token revoked");
+        } else {
+            eprintln!("playpen: the GitHub token could not be revoked; it stops working within the hour.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remotes_on_github_are_understood() {
+        let pair = Some(("me".to_string(), "my.repo".to_string()));
+        for url in [
+            "git@github.com:me/my.repo.git",
+            "https://github.com/me/my.repo",
+            "https://github.com/me/my.repo.git",
+            "https://github.com/me/my.repo/",
+            "ssh://git@github.com/me/my.repo.git",
+        ] {
+            assert_eq!(parse_remote(url), pair, "{url}");
+        }
+    }
+
+    /// The key formats `openssl` writes are the ones GitHub hands out.
+    #[test]
+    fn a_generated_key_signs() {
+        let made = Command::new("openssl")
+            .args(["genrsa", "2048"])
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let key = EncodingKey::from_rsa_pem(&made.stdout).unwrap();
+        let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &json!({ "iss": "x" }), &key).unwrap();
+        assert_eq!(jwt.split('.').count(), 3);
+    }
+
+    #[test]
+    fn other_remotes_are_refused() {
+        for url in [
+            "https://gitlab.com/me/repo.git",
+            "https://github.com.evil.example/me/repo",
+            "https://token@github.com/me/repo",
+            "git@github.com:me/repo/extra",
+            "git@github.com:me/..",
+            "git@github.com:/repo",
+            "git@github.com:me/re po",
+            "git@github.com:me/repo?x=1",
+            "/srv/git/repo.git",
+            "",
+        ] {
+            assert_eq!(parse_remote(url), None, "{url}");
+        }
+    }
+}

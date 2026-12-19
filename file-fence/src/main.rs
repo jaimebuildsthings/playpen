@@ -12,17 +12,24 @@
 //! Modules:
 //!   - `rules`: the hide patterns (shared with `pen`);
 //!   - `policy`: what a path may be used for;
+//!   - `gitconfig`: the changes to `.git/config` that are let through;
 //!   - `fence`: the filesystem that enforces the policy (Linux only);
 //!   - `launch`: `run` (Linux only);
-//!   - `fill`: `fill` (Linux only).
+//!   - `fill`: `fill` (Linux only);
+//!   - `helper`: what the agent's `gh` and git call for the run's GitHub
+//!     token (Linux only).
 
 #[cfg(target_os = "linux")]
 mod fence;
 #[cfg(target_os = "linux")]
 mod fill;
 #[cfg(target_os = "linux")]
+mod helper;
+#[cfg(target_os = "linux")]
 mod launch;
 // On other systems only the policy is built, for its tests, and nothing uses it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod gitconfig;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod policy;
 mod rules;
@@ -35,8 +42,17 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    let name = std::env::args().next().unwrap_or_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Under the name `gh` this program stands in front of the GitHub CLI.
+    if name.rsplit('/').next() == Some("gh") {
+        if let Err(message) = helper::gh(&args) {
+            eprintln!("gh: {message}");
+        }
+        std::process::exit(1);
+    }
     let result = match args.first().map(String::as_str) {
+        Some("git-credential") => helper::git_credential(args.get(1).map(String::as_str)),
         Some("fill") => fill::fill(),
         Some("run") if args.len() >= 4 && args[2] == "--" => launch::run(&args[1], &args[3..]),
         _ => Err("usage: file-fence run <config.json> -- <command...> | file-fence fill".to_string()),

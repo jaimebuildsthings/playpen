@@ -12,6 +12,8 @@ pub(crate) struct Opts {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) internet: bool,
+    /// Let the agent push to this repo and use `gh` on it.
+    pub(crate) github: bool,
     pub(crate) rebuild: bool,
     pub(crate) shell: bool,
     /// Work in an empty scratch space instead of a git repo.
@@ -67,6 +69,7 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg>
         .chain(flags)
         .chain([
             flag("internet", "Allow public internet access for this run"),
+            flag("github", "Let the agent commit, push and use `gh` on this repo"),
             flag("rebuild", "Rebuild the images first"),
             flag("shell", "Start bash in the same sandbox instead of the harness"),
             passthrough,
@@ -147,6 +150,7 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) ->
         provider: provider.cloned(),
         model: provider.and_then(|name| matches.get_one::<String>(name).cloned()),
         internet: matches.get_flag("internet"),
+        github: matches.get_flag("github"),
         rebuild: matches.get_flag("rebuild"),
         shell: matches.get_flag("shell"),
         passthrough: strings(matches, "harness_args"),

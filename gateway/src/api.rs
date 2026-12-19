@@ -3,7 +3,7 @@
 use crate::config::{Config, Upstream};
 use crate::http::{build_head, path_allowed, read_request, respond};
 use crate::CONNECT_TIMEOUT;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -40,6 +40,30 @@ pub(crate) struct State {
     pub(crate) config: Config,
     pub(crate) upstream: Upstream,
     pub(crate) tls: TlsConnector,
+}
+
+/// Where the agent asks for the run's token.
+const TOKEN_PATH: &str = "/playpen/token";
+
+/// The token currently handed out, if this run has one.
+static TOKEN: RwLock<Option<String>> = RwLock::new(None);
+
+pub(crate) fn set_token(token: Option<String>) {
+    *TOKEN.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = token;
+}
+
+async fn send_token(client: &mut TcpStream) {
+    let token = TOKEN.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let Some(token) = token else {
+        return respond(client, 403, "this run has no token").await;
+    };
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{token}",
+        token.len()
+    );
+    // Best effort: the client may already be gone.
+    let _ = timeout(CONNECT_TIMEOUT, client.write_all(reply.as_bytes())).await;
+    let _ = client.shutdown().await;
 }
 
 pub(crate) fn tls_connector() -> TlsConnector {
@@ -95,6 +119,9 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
     let Some((head, rest)) = read_request(&mut client).await else {
         return respond(&mut client, 400, "bad request").await;
     };
+    if head.method == "GET" && head.target == TOKEN_PATH {
+        return send_token(&mut client).await;
+    }
     let path = head.target.split('?').next().unwrap_or("").to_string();
     if !API_METHODS.contains(&head.method.as_str()) || !path_allowed(&head.target, &route.paths) {
         eprintln!("DENY api {} {path}", head.method);

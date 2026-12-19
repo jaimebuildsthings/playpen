@@ -4,6 +4,7 @@ use crate::args::Opts;
 use crate::config::{self, Conf};
 use crate::error::{fail, Res};
 use crate::gateway::start_gateway;
+use crate::github;
 use crate::harness::{harness_names, load_harness};
 use crate::images::ensure_images;
 use crate::paths::{data_dir, expand, real};
@@ -32,10 +33,13 @@ pub(crate) struct Cleanup {
     pub(crate) run_name: String,
     pub(crate) log_path: PathBuf,
     pub(crate) gateway: Option<Child>,
+    pub(crate) github: Option<github::Access>,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        // First: this also lets go of the gateway's stdin.
+        drop(self.github.take());
         if let Some(mut gateway) = self.gateway.take() {
             drop(gateway.stdin.take()); // the gateway exits when its stdin closes
             let started = Instant::now();
@@ -84,6 +88,47 @@ fn print_network(internet: bool, cloud: bool, provider_name: &str) {
     }
 }
 
+/// Say what --github lets the agent do.
+fn print_github(repo: &str) {
+    eprintln!(
+        "\n  WARNING: --github is on for this run.\n  \
+         The agent can commit here and, with a token for {repo} only, push and do\n  \
+         whatever the GitHub App may: merge pull requests, change branches, and so on.\n  \
+         It can reach github.com, so anything it can read in this repo can be sent\n  \
+         there, and it can read anything public there.\n"
+    );
+}
+
+/// Whether a rebase is under way in the repo.
+fn rebasing(root: &Path) -> bool {
+    ["rebase-merge", "rebase-apply"]
+        .iter()
+        .any(|name| root.join(".git").join(name).symlink_metadata().is_ok())
+}
+
+/// git settings for a --github run, given through the environment: use the
+/// run's token for github.com over HTTPS, whatever form the remote has, and
+/// commit as the user, unsigned (there is no signing key in the sandbox).
+fn git_env(identity: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut settings = vec![
+        (
+            "credential.https://github.com.helper",
+            "/playpen/file-fence git-credential",
+        ),
+        ("url.https://github.com/.insteadOf", "git@github.com:"),
+        ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+    ];
+    settings.extend(identity.iter().map(|(name, value)| (name.as_str(), value.as_str())));
+    let mut env = BTreeMap::from([("GIT_CONFIG_COUNT".to_string(), settings.len().to_string())]);
+    for (index, (name, value)) in settings.iter().enumerate() {
+        env.insert(format!("GIT_CONFIG_KEY_{index}"), name.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{index}"), value.to_string());
+    }
+    env
+}
+
 /// A name for this run's containers, networks and volume: `playpen-<pid>-<6 hex>`.
 fn new_run_name() -> Res<String> {
     let mut noise = [0u8; 3];
@@ -109,15 +154,15 @@ fn prune_logs(logs: &Path) {
 }
 
 /// The agent's environment: the harness's own, the terminal type, and the
-/// proxy settings when the internet is allowed.
-fn agent_env(harness_env: &BTreeMap<String, String>, internet: bool) -> BTreeMap<String, String> {
+/// proxy settings when the gateway's proxy is on.
+fn agent_env(harness_env: &BTreeMap<String, String>, proxied: bool) -> BTreeMap<String, String> {
     let mut env = harness_env.clone();
     for name in ["TERM", "COLORTERM"] {
         if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
             env.insert(name.to_string(), value);
         }
     }
-    if internet {
+    if proxied {
         let proxy = format!("http://{GATEWAY_HOST}:{PROXY_PORT}");
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             env.insert(name.to_string(), proxy.clone());
@@ -229,6 +274,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             root
         }
     };
+    if opts.github && opts.scratch {
+        return Err(fail!("--github needs a git repo; `pen scratch` has none."));
+    }
     let harness = load_harness(&harness_name)?;
     // A volume can't be looked through from here; the fence still hides by name.
     let (hidden, notes, patterns) = if on_volume {
@@ -266,6 +314,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         print_ignored(&ignored_but_visible(&root, &hidden), 8);
     }
     print_network(opts.internet, provider.cloud, &provider_name);
+    let rebasing_before = rebasing(&root);
 
     check_machine(&conn)?;
     if !opts.shell {
@@ -274,6 +323,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages)?;
     let key = if provider.cloud {
         Some(read_key(&provider_name, conf)?)
+    } else {
+        None
+    };
+    let github_app = if opts.github {
+        let app = github::App::load(conf, &root)?;
+        print_github(&app.repo());
+        Some(app)
     } else {
         None
     };
@@ -287,6 +343,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         run_name: run_name.clone(),
         log_path: logs.join(format!("{run_name}.log")),
         gateway: None,
+        github: None,
     };
 
     // Harness config: written by the tool, mounted read-only.
@@ -297,7 +354,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         .map(|file| render(&harness_name, file, &provider_name, &vars))
         .collect::<Res<_>>()?;
 
-    let env = agent_env(&harness.env, opts.internet);
+    let mut env = agent_env(&harness.env, opts.internet || opts.github);
+    if opts.github {
+        env.extend(git_env(&github::identity(&root)));
+    }
 
     let mut gateway_config = serde_json::json!({
         "route": {
@@ -316,6 +376,14 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     signals::watch();
     collect_garbage(&conn);
     check_interrupted()?;
+    // From here a signal no longer ends this process, so the token made now
+    // is always revoked.
+    if let Some(app) = github_app {
+        let (access, token) = github::Access::open(app)?;
+        cleanup.github = Some(access);
+        gateway_config["token"] = token.into();
+        gateway_config["hosts"] = github::HOSTS.as_slice().into();
+    }
 
     let net = format!("{run_name}-net");
     let out = format!("{run_name}-out");
@@ -325,6 +393,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     check_interrupted()?;
     let gateway_ip = start_gateway(&mut cleanup, &images.gateway, gateway_config.to_string())?;
     drop(gateway_config);
+    if let Some(access) = cleanup.github.as_mut() {
+        let stdin = cleanup.gateway.as_mut().and_then(|gateway| gateway.stdin.take());
+        access.keep_fresh(stdin.expect("the gateway was just started with its stdin piped"));
+    }
     check_interrupted()?;
 
     // The agent container. All isolation is decided here.
@@ -343,6 +415,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "patterns": patterns,
         "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
         "cwd": start_in,
+        "git_work": opts.github,
     });
     let mut run_files = BTreeMap::from([("fence.json".to_string(), fence_config.to_string())]);
     for (index, content) in configs.iter().enumerate() {
@@ -410,6 +483,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
     let planted: Vec<String> = after.difference(&nested_before).cloned().collect();
     warn_planted(&planted);
+    if opts.github && !rebasing_before && rebasing(&root) {
+        eprintln!(
+            "\n  WARNING: the agent left a rebase unfinished in this repo.\n  \
+             A rebase can hold commands that `git rebase --continue` would run on this\n  \
+             Mac. Use `git rebase --abort` unless you have read its todo list.\n"
+        );
+    }
     let code = status.and_then(|s| s.code()).unwrap_or(130);
     // An agent that dies leaves no message of its own.
     match code {

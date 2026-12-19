@@ -11,6 +11,8 @@ pub struct Policy {
     listed: HashSet<String>,
     /// Folders that hold something hidden, in lower case.
     holders: HashSet<String>,
+    /// True when the agent may work with git: see `locked`.
+    git_work: bool,
 }
 
 impl Policy {
@@ -31,7 +33,43 @@ impl Policy {
             rules: parse_patterns(patterns)?,
             listed,
             holders,
+            git_work: false,
         })
+    }
+
+    /// Let the agent change the repo's own `.git`, except what git would run.
+    pub fn with_git_work(mut self, git_work: bool) -> Policy {
+        self.git_work = git_work;
+        self
+    }
+
+    pub fn git_work(&self) -> bool {
+        self.git_work
+    }
+
+    /// True for what the agent may never change or create because of git.
+    ///
+    /// Normally that is every `.git` and all it holds. With git work on, the
+    /// repo's own `.git` opens up, apart from the folder itself and the names
+    /// in `GIT_LOCKED` where git reads them. A `.git` anywhere else stays shut.
+    pub fn locked(&self, rel: &str) -> bool {
+        let mut parts = rel.split('/');
+        let own = parts.next().is_some_and(|first| first.eq_ignore_ascii_case(".git"));
+        if !self.git_work || !own {
+            return in_git(rel);
+        }
+        let inside: Vec<&str> = parts.collect();
+        let named = |part: &&str, names: &[&str]| names.iter().any(|name| part.eq_ignore_ascii_case(name));
+        match inside.split_first() {
+            None => true,
+            Some((first, _)) if named(first, &GIT_LOCKED) => true,
+            // The git folders of submodules and of other worktrees: a name is
+            // locked at any depth, since these nest.
+            Some((first, rest)) if named(first, &["modules", "worktrees"]) => {
+                rest.iter().any(|part| named(part, &GIT_LOCKED))
+            }
+            Some((_, rest)) => rest.iter().any(|part| part.eq_ignore_ascii_case(".git")),
+        }
     }
 
     fn hit(&self, rel: &str, is_dir: bool) -> bool {
@@ -54,6 +92,11 @@ impl Policy {
     }
 }
 
+/// Names in `.git` through which git runs programs or finds its settings:
+/// hooks, the config files (the fence lets a checked change to the main one
+/// through), and the pointer to another folder to take both from.
+const GIT_LOCKED: [&str; 4] = ["hooks", "config", "config.worktree", "commondir"];
+
 /// True for `.git` and everything in it, at any depth and in any spelling:
 /// read-only, and never created.
 pub fn in_git(rel: &str) -> bool {
@@ -61,8 +104,13 @@ pub fn in_git(rel: &str) -> bool {
 }
 
 /// A single path component the fence is willing to pass on.
+/// Names the fence makes for its own temporary files are not for the agent.
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\0'])
+        && !name.to_lowercase().starts_with(".file-fence-")
 }
 
 #[cfg(test)]
@@ -100,6 +148,46 @@ mod tests {
         for rel in ["sub/secrets/token.txt", "SUB/SECRETS/a/b", "private/notes.txt"] {
             assert!(policy.is_hidden(rel, false), "{rel}");
         }
+    }
+
+    #[test]
+    fn git_work_opens_the_repos_own_git_folder_except_what_git_runs() {
+        let shut = policy();
+        let open = policy().with_git_work(true);
+        for rel in [
+            ".git/HEAD",
+            ".git/index",
+            ".git/refs/heads/config",
+            ".git/objects/ab/cd",
+            ".git/config.lock",
+            ".git/info/exclude",
+        ] {
+            assert!(shut.locked(rel), "{rel}");
+            assert!(!open.locked(rel), "{rel}");
+        }
+        for rel in [
+            ".git",
+            ".GIT",
+            ".git/config",
+            ".git/CONFIG",
+            ".git/config.worktree",
+            ".git/hooks",
+            ".git/Hooks/pre-commit",
+            ".git/commondir",
+            ".git/modules/a/config",
+            ".git/modules/a/modules/b/hooks/x",
+            ".git/worktrees/w/commondir",
+            ".git/x/.git/HEAD",
+            "sub/.git",
+            "sub/.git/HEAD",
+            "sub/.Git/objects/x",
+        ] {
+            assert!(open.locked(rel), "{rel}");
+        }
+        for rel in ["readme.md", "src/config", "hooks/x", ".github/workflows/ci.yml"] {
+            assert!(!open.locked(rel) && !shut.locked(rel), "{rel}");
+        }
+        assert!(!valid_name(".file-fence-config-1-2") && !valid_name(".FILE-FENCE-x") && valid_name(".file-fences"));
     }
 
     #[test]

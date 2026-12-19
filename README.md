@@ -35,6 +35,7 @@ pen --ollama <model>            # local Ollama with another model
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
+pen --github                    # let the agent commit, push and use gh here
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
 pen scratch                     # no repo, from any folder; nothing is kept
@@ -60,6 +61,8 @@ ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
 openrouter.key = op://vault/item/field       # needed for --openrouter
 anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude setup-token` token
+github.app = Iv23abc                         # needed for --github, see below
+github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
 ```
 
@@ -69,16 +72,40 @@ the web, such as `pi-web-access` or the tools `pi-lens` downloads, works only
 with `--internet`.
 
 playpen's own repo is always refused; to work on it, use a second clone.
-`PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders.
+`PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
+`PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
 
 Chat history is kept per harness and repo in Podman volumes named
 `playpen-history-<harness>-<repo>`. The Podman machine only needs to share
 the folder your repos are in.
 
+## GitHub
+
+With `--github` the agent can commit, push, and use `gh` on the current
+repo. `pen` makes a token that works on that repo only, replaces it every
+50 minutes and revokes it when the run ends. It needs a GitHub App of your
+own, set up once:
+
+1. GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
+   Any name and homepage URL, webhook off. Repository permissions: Contents
+   and Pull requests read and write, plus whatever else the agent should do
+   (Checks and Actions read to see CI, Workflows write to push workflow
+   changes).
+2. Generate a private key, store the content of the downloaded `.pem` in
+   1Password, and delete the download.
+3. Install the app on the repos you want to use it in.
+4. `pen config github.app <the app's client ID>` and
+   `pen config github.key op://vault/item/field`.
+
+The repo's `origin` must be on github.com. Commits are made under your git
+name and email, unsigned.
+
 ## Isolation
 
 - **Files:** the agent reaches the repo only through the file fence (see
-  `file-fence/README.md`). `.git` is read-only at any depth. No SSH agent,
+  `file-fence/README.md`). `.git` is read-only at any depth; with `--github` the
+  repo's own is writable, except its hooks and, but for new branches and
+  GitHub remotes, its config. No SSH agent,
   Podman socket, credentials or host environment (except `TERM`). The agent
   runs with no capabilities.
 - **Secrets:** `.env`, `.env.*` (not `.env.example` and similar), `*.pem`,
@@ -89,7 +116,10 @@ the folder your repos are in.
   to the one selected model provider (see `gateway/README.md`). With
   `--internet` it also proxies HTTP/HTTPS to public addresses only: no LAN,
   Tailscale or Mac ports.
-- **Keys:** read from 1Password at launch and held only by the gateway.
+  With `--github` it proxies HTTPS to `github.com` and `api.github.com` only.
+- **Keys:** read from 1Password at launch and held only by the gateway. The
+  GitHub App key never leaves `pen`; the gateway hands the agent the run's
+  token.
 - **Harness config:** generated per run, mounted read-only.
 
 Not protected:
@@ -106,6 +136,11 @@ Not protected:
   which can start the harness with other settings inside the same sandbox.
 - What the agent reads goes to the model provider, and with `--internet`
   anywhere public. A cloud key can be spent while it runs.
+- With `--github`: what the agent reads can be sent to GitHub, and it can
+  read anything public there. It can do whatever the app may on the repo,
+  such as merging pull requests or rewriting unprotected branches, and can
+  rewrite local history. If it leaves a rebase unfinished, `pen` says so:
+  continuing one can run commands on the Mac.
 - Image builds, including package installs, run with the Podman machine's
   normal network.
 - Container or VM escapes. The container starts with `SYS_ADMIN` so the
@@ -129,5 +164,5 @@ cargo test --bins --test cli
 cargo test --manifest-path gateway/Cargo.toml
 cargo test --manifest-path file-fence/Cargo.toml
 # needs the machine
-cargo test --test isolation
+cargo test --test container
 ```

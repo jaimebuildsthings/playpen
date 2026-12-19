@@ -8,6 +8,7 @@ mod commands;
 mod config;
 mod error;
 mod gateway;
+mod github;
 mod harness;
 mod images;
 mod paths;

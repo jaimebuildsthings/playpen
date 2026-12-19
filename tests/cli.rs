@@ -209,3 +209,15 @@ fn a_subscription_provider_is_refused_for_other_harnesses() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("only works with: claude"), "{}", stderr(&out));
 }
+
+#[test]
+fn github_needs_a_repo_and_an_app() {
+    let (dir, conf) = setup("github", "");
+    git_init(&dir);
+    let out = pen(&dir, &conf, &["scratch", "--github"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("--github needs a git repo"), "{}", stderr(&out));
+    // Settings alone are accepted; nothing is asked of GitHub by `pen config`.
+    let set = pen(&dir, &conf, &["config", "github.app", "Iv1.abc"]);
+    assert!(set.status.success(), "{}", stderr(&set));
+}

@@ -1,8 +1,8 @@
 //! Starting the listeners and handing each connection to its handler.
 
-use crate::api::{handle_api, tls_connector, State};
+use crate::api::{handle_api, set_token, tls_connector, State};
 use crate::config::{is_client, validate, ClientRange, Config};
-use crate::proxy::handle_proxy;
+use crate::proxy::{handle_proxy, Rules};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,7 +47,11 @@ pub(crate) async fn serve(
     proxy_port: u16,
 ) -> std::io::Result<Vec<SocketAddr>> {
     let upstream = validate(&config).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let internet = config.internet;
+    let rules = Arc::new(Rules {
+        internet: config.internet,
+        hosts: config.hosts.clone(),
+    });
+    set_token(config.token.clone());
     let clients = match &config.clients {
         Some(text) => Some(ClientRange::parse(text).ok_or_else(|| {
             std::io::Error::new(
@@ -69,10 +73,10 @@ pub(crate) async fn serve(
     listen(api, slots.clone(), clients, move |stream| {
         handle_api(state.clone(), stream)
     });
-    if internet {
+    if rules.internet || !rules.hosts.is_empty() {
         let proxy = TcpListener::bind((host, proxy_port)).await?;
         addrs.push(proxy.local_addr()?);
-        listen(proxy, slots, clients, handle_proxy);
+        listen(proxy, slots, clients, move |stream| handle_proxy(rules.clone(), stream));
     }
     Ok(addrs)
 }
