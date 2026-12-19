@@ -239,7 +239,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if !harness_names().contains(&harness_name) {
         return Err(fail!("Unknown harness '{harness_name}'."));
     }
-    let provider_name = opts.provider.clone().unwrap_or_else(|| providers.default.clone());
+    let provider_name = opts
+        .provider
+        .clone()
+        .unwrap_or_else(|| config::default_provider(conf, providers, &harness_name));
     let provider = &providers.providers[&provider_name];
     if let Some(allowed) = provider
         .harnesses
