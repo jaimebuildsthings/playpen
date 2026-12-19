@@ -1,0 +1,177 @@
+//! Port 8080: the reverse proxy to the one configured provider.
+
+use crate::config::{Config, Upstream};
+use crate::http::{build_head, path_allowed, read_request, respond};
+use crate::CONNECT_TIMEOUT;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
+
+/// Largest request body forwarded to a provider (prompts with images).
+const MAX_BODY: u64 = 256 * 1024 * 1024;
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+const API_METHODS: &[&str] = &["GET", "HEAD", "POST"];
+
+/// Request headers the reverse proxy never forwards.
+const DROP_HEADERS: &[&str] = &[
+    "host",
+    "authorization",
+    "x-api-key",
+    "connection",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "expect",
+    "upgrade",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "content-length",
+];
+
+/// What every reverse-proxy connection shares.
+pub(crate) struct State {
+    pub(crate) config: Config,
+    pub(crate) upstream: Upstream,
+    pub(crate) tls: TlsConnector,
+}
+
+pub(crate) fn tls_connector() -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // ring is used because it builds in the small Alpine image without cmake.
+    #[expect(deprecated, reason = "rustls marks default_provider deprecated; it still works")]
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("TLS defaults")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+}
+
+/// Send one request (head, then exactly `length` body bytes) and relay the
+/// response. Nothing else the client sends reaches the upstream.
+async fn exchange<S>(client: &mut TcpStream, upstream: S, head: &[u8], mut body: Vec<u8>, length: u64) -> Option<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream);
+    let (mut client_read, mut client_write) = client.split();
+    body.truncate(length.min(body.len() as u64) as usize);
+    let remaining = length - body.len() as u64;
+    let upload = async {
+        upstream_write.write_all(head).await.ok()?;
+        upstream_write.write_all(&body).await.ok()?;
+        let copied = tokio::io::copy(&mut (&mut client_read).take(remaining), &mut upstream_write)
+            .await
+            .ok()?;
+        upstream_write.flush().await.ok()?;
+        (copied == remaining).then_some(())
+    };
+    timeout(UPLOAD_TIMEOUT, upload).await.ok()??;
+    // Relay the response. If the client goes away or sends anything more,
+    // stop: that cancels the request upstream.
+    let mut extra = [0u8; 1];
+    tokio::select! {
+        done = tokio::io::copy(&mut upstream_read, &mut client_write) => {
+            done.ok()?;
+            let _ = client_write.shutdown().await;
+        }
+        _ = client_read.read(&mut extra) => {}
+    }
+    Some(())
+}
+
+/// Reverse proxy to the one configured provider.
+pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
+    let route = &state.config.route;
+    let Some((head, rest)) = read_request(&mut client).await else {
+        return respond(&mut client, 400, "bad request").await;
+    };
+    let path = head.target.split('?').next().unwrap_or("").to_string();
+    if !API_METHODS.contains(&head.method.as_str()) || !path_allowed(&head.target, &route.paths) {
+        eprintln!("DENY api {} {path}", head.method);
+        return respond(
+            &mut client,
+            403,
+            &format!("request not allowed for provider {}", route.name),
+        )
+        .await;
+    }
+
+    // Work out the body length ourselves; chunked bodies are not accepted.
+    let named = |name: &'static str| head.headers.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(name));
+    if named("transfer-encoding").next().is_some() || named("content-length").count() > 1 {
+        return respond(&mut client, 400, "send the body with one Content-Length header").await;
+    }
+    let length = match named("content-length").next() {
+        None => 0,
+        Some((_, value)) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            match value.parse::<u64>() {
+                Ok(length) if length <= MAX_BODY => length,
+                _ => return respond(&mut client, 400, "request body too large").await,
+            }
+        }
+        Some(_) => return respond(&mut client, 400, "bad Content-Length").await,
+    };
+
+    // Drop hop-by-hop and credential headers, including any the client
+    // nominated in Connection, then add our own.
+    let auth = route.auth_header.as_deref().zip(route.auth_format.as_deref());
+    let mut drop: Vec<String> = DROP_HEADERS.iter().map(|h| h.to_string()).collect();
+    drop.extend(
+        named("connection")
+            .flat_map(|(_, v)| v.split(','))
+            .map(|t| t.trim().to_ascii_lowercase()),
+    );
+    drop.extend(auth.map(|(header, _)| header.to_ascii_lowercase()));
+    let mut headers: Vec<(String, String)> = head
+        .headers
+        .iter()
+        .filter(|(name, _)| !drop.contains(&name.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+    headers.push(("Host".to_string(), state.upstream.authority.clone()));
+    headers.push(("Connection".to_string(), "close".to_string()));
+    headers.push(("Content-Length".to_string(), length.to_string()));
+    if let (Some((header, format)), Some(key)) = (auth, &state.config.key) {
+        headers.push((header.to_string(), format.replace("{}", key)));
+    }
+    let request = build_head(&head.method, &head.target, &headers);
+
+    let unreachable = |error: String| {
+        eprintln!("FAIL api upstream {} ({error})", route.name);
+        format!(
+            "cannot reach {} at {} ({error}). Is it running?",
+            route.name, route.upstream
+        )
+    };
+    let address = (state.upstream.host.as_str(), state.upstream.port);
+    let upstream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => return respond(&mut client, 502, &unreachable(e.to_string())).await,
+        Err(_) => return respond(&mut client, 502, &unreachable("timed out".to_string())).await,
+    };
+    if state.upstream.tls {
+        let Ok(name) = ServerName::try_from(state.upstream.host.clone()) else {
+            return respond(&mut client, 502, "bad upstream host").await;
+        };
+        let upstream = match timeout(CONNECT_TIMEOUT, state.tls.connect(name, upstream)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => return respond(&mut client, 502, &unreachable(e.to_string())).await,
+            Err(_) => return respond(&mut client, 502, &unreachable("timed out".to_string())).await,
+        };
+        eprintln!("ALLOW api {} {path}", head.method);
+        exchange(&mut client, upstream, &request, rest, length).await;
+    } else {
+        eprintln!("ALLOW api {} {path}", head.method);
+        exchange(&mut client, upstream, &request, rest, length).await;
+    }
+}

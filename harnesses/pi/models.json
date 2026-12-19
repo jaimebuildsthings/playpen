@@ -1,0 +1,23 @@
+{
+  "providers": {
+    "{{provider}}": {
+      "baseUrl": "{{base_url}}",
+      "api": "{{api}}",
+      "apiKey": "playpen-gateway",
+      "compat": {
+        "thinkingFormat": "{{thinking}}",
+        "supportsReasoningEffort": true,
+        "supportsDeveloperRole": false,
+        "supportsStore": false
+      },
+      "models": [
+        {
+          "id": "{{model}}",
+          "reasoning": true,
+          "contextWindow": "{{context_window}}",
+          "input": "{{input}}"
+        }
+      ]
+    }
+  }
+}

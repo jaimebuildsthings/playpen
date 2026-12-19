@@ -1,0 +1,25 @@
+[package]
+name = "playpen"
+version = "0.1.0"
+edition = "2021"
+description = "Run a coding agent in a locked-down container on the current git repo"
+
+[[bin]]
+name = "pen"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["string"] }
+glob = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+
+# The gateway is its own crate: it is built inside its container image.
+[workspace]
+exclude = ["gateway", "file-fence"]
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

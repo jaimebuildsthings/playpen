@@ -1,0 +1,54 @@
+# file-fence
+
+A passthrough filesystem that hides files. It serves the repo to the agent
+at `/workspace`; every file request from any program in the container goes
+through it, and there is no other path to the repo.
+
+Why not just mount empty files over the secrets: a mount covers one exact
+name, and a Mac disk also answers to other spellings (`.ENV` opens `.env`).
+
+## Rules
+
+- **Exact names only.** A name must be spelled as the real folder lists it.
+  Any other capitalisation does not exist.
+- **Hidden files are missing.** Names matching the hide patterns are left out
+  of listings and can't be opened, created, renamed or removed. A folder that
+  holds one can't be moved or removed.
+- **Checked by identity too.** Files hidden at launch are also refused by
+  device and inode, so a hard link or symlink to one doesn't work.
+- **`.git` is read-only**, at any depth, and no new `.git` can be created.
+- **No hard links**, and the fence itself never follows a symlink.
+- Everything else is passed to the repo unchanged, live.
+
+The patterns are in `src/rules.rs`, which `pen` shares to list what is hidden.
+
+## How it runs
+
+`pen` mounts this image's one binary into the agent container and starts it
+as the first process:
+
+```
+file-fence run /playpen.json -- <harness command>
+```
+
+1. Mounts itself at `/workspace`, backed by the repo at `/playpen-raw`.
+2. Unmounts `/playpen-raw` and keeps the only handle on it.
+3. Starts the harness with every capability dropped for good.
+
+Steps 1 and 2 need `SYS_ADMIN` and `/dev/fuse`, so the container starts with
+those; the agent never has them. As process 1 the fence can't be killed from
+inside, and its `/proc` entries are closed to the agent.
+
+`file-fence fill` writes a run's read-only config files into a volume.
+
+## Config (`/playpen.json`)
+
+```json
+{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder" }
+```
+
+## Limits
+
+- Slower than a plain mount: every operation is checked.
+- No hard links, extended attributes or file locks across containers.
+- Files the Mac adds mid-run are judged by name only.

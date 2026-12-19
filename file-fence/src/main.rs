@@ -1,0 +1,48 @@
+//! The file fence: a passthrough filesystem that hides files.
+//!
+//!   file-fence run <config.json> -- <command...>
+//!       Runs as the first process of the agent container. Serves the repo
+//!       (mounted at /playpen-raw) at /workspace through the fence, takes the
+//!       raw mount away, then starts <command> with no privileges at all.
+//!
+//!   file-fence fill
+//!       Writes the files given on stdin as a JSON object {name: content}
+//!       into /v. Used to prepare a run's read-only config volume.
+//!
+//! Modules:
+//!   - `rules`: the hide patterns (shared with `pen`);
+//!   - `policy`: what a path may be used for;
+//!   - `fence`: the filesystem that enforces the policy (Linux only);
+//!   - `launch`: `run` (Linux only);
+//!   - `fill`: `fill` (Linux only).
+
+#[cfg(target_os = "linux")]
+mod fence;
+#[cfg(target_os = "linux")]
+mod fill;
+#[cfg(target_os = "linux")]
+mod launch;
+// On other systems only the policy is built, for its tests, and nothing uses it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod policy;
+mod rules;
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("file-fence runs only on Linux, inside the agent container.");
+    std::process::exit(2);
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("fill") => fill::fill(),
+        Some("run") if args.len() >= 4 && args[2] == "--" => launch::run(&args[1], &args[3..]),
+        _ => Err("usage: file-fence run <config.json> -- <command...> | file-fence fill".to_string()),
+    };
+    if let Err(message) = result {
+        eprintln!("file-fence: {message}");
+        std::process::exit(125);
+    }
+}

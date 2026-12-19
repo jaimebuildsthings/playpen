@@ -1,0 +1,7 @@
+{
+  "defaultProvider": "{{provider}}",
+  "defaultModel": "{{model}}",
+  "defaultThinkingLevel": "medium",
+  "defaultProjectTrust": "never",
+  "packages": "{{packages}}"
+}

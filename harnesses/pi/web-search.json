@@ -1,0 +1,5 @@
+{
+  "proxy": "{{proxy_url}}",
+  "lockProxy": true,
+  "ssrf": { "trustEnvProxy": true }
+}

@@ -1,0 +1,9 @@
+{
+  "providers": {
+    "openrouter": {
+      "baseUrl": "{{base_url}}",
+      "apiKey": "playpen-gateway",
+      "compat": { "thinkingFormat": "{{thinking}}" }
+    }
+  }
+}

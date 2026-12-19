@@ -1,0 +1,394 @@
+//! One run: set up the sandbox, start the agent in it, and clean up after.
+
+use crate::args::Opts;
+use crate::config::{self, Conf};
+use crate::error::{fail, Res};
+use crate::gateway::start_gateway;
+use crate::harness::{harness_names, load_harness};
+use crate::images::ensure_images;
+use crate::paths::{data_dir, expand, real};
+use crate::podman::{
+    check_machine, collect_garbage, fill_run_volume, history_volume, mount, network_range, podman, quiet, volume_mount,
+};
+use crate::providers::{check_health, read_key, Providers};
+use crate::repo::{check_guarded, check_repo, find_hidden, find_repo, nested_git, pattern_files, print_hidden};
+use crate::secrets;
+use crate::signals::{self, check_interrupted};
+use crate::template::{model_vars, render};
+use crate::{hex, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// Removes everything a run created, however the run ends.
+pub(crate) struct Cleanup {
+    pub(crate) conn: String,
+    pub(crate) run_name: String,
+    pub(crate) log_path: PathBuf,
+    pub(crate) gateway: Option<Child>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(mut gateway) = self.gateway.take() {
+            drop(gateway.stdin.take()); // the gateway exits when its stdin closes
+            let started = Instant::now();
+            while matches!(gateway.try_wait(), Ok(None)) && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // Best effort: its container is removed by name just below.
+            let _ = gateway.kill();
+            let _ = gateway.wait();
+        }
+        for name in [self.run_name.clone(), format!("{}-gw", self.run_name)] {
+            quiet(podman(&self.conn).args(["rm", "-f", &name]));
+        }
+        for suffix in ["net", "out"] {
+            quiet(podman(&self.conn).args(["network", "rm", "-f", &format!("{}-{suffix}", self.run_name)]));
+        }
+        // The last two exist only for `pen scratch` without --persist.
+        for suffix in ["files", "scratch", "history"] {
+            quiet(podman(&self.conn).args(["volume", "rm", "-f", &format!("{}-{suffix}", self.run_name)]));
+        }
+        let log = fs::read_to_string(&self.log_path).unwrap_or_default();
+        let denied = log.lines().filter(|line| line.starts_with("DENY ")).count();
+        if denied > 0 {
+            eprintln!(
+                "playpen: the gateway refused {denied} request(s); see {}",
+                self.log_path.display()
+            );
+        }
+    }
+}
+
+/// Say what the agent will be able to reach.
+fn print_network(internet: bool, cloud: bool, provider_name: &str) {
+    if internet {
+        eprintln!(
+            "\n  WARNING: --internet is on for this run.\n  \
+             The agent can reach the public internet, so anything it can read in\n  \
+             this repo can be sent out, and anything it downloads can run here.\n  \
+             Your local network, Tailscale devices and this Mac's other ports\n  \
+             stay blocked.\n"
+        );
+    } else if cloud {
+        eprintln!("playpen: network: the {provider_name} API only");
+    } else {
+        eprintln!("playpen: network: {provider_name} on this Mac only");
+    }
+}
+
+/// A name for this run's containers, networks and volume: `playpen-<pid>-<6 hex>`.
+fn new_run_name() -> Res<String> {
+    let mut noise = [0u8; 3];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut noise))
+        .map_err(|e| fail!("Cannot read /dev/urandom: {e}"))?;
+    Ok(format!("playpen-{}-{}", std::process::id(), hex(&noise)))
+}
+
+/// Keep only the 20 newest gateway logs.
+fn prune_logs(logs: &Path) {
+    let mut old_logs: Vec<_> = fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old_logs.sort();
+    for (_, path) in old_logs.iter().rev().skip(20) {
+        // A log that cannot be removed is tried again next run.
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// The agent's environment: the harness's own, the terminal type, and the
+/// proxy settings when the internet is allowed.
+fn agent_env(harness_env: &BTreeMap<String, String>, internet: bool) -> BTreeMap<String, String> {
+    let mut env = harness_env.clone();
+    for name in ["TERM", "COLORTERM"] {
+        if let Some(value) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
+            env.insert(name.to_string(), value);
+        }
+    }
+    if internet {
+        let proxy = format!("http://{GATEWAY_HOST}:{PROXY_PORT}");
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            env.insert(name.to_string(), proxy.clone());
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            env.insert(name.to_string(), GATEWAY_HOST.to_string());
+        }
+        env.insert("NODE_USE_ENV_PROXY".to_string(), "1".to_string());
+    }
+    env
+}
+
+/// Create the run's two networks. The agent's only network (`net`) has no
+/// route out; the gateway bridges it to `out`.
+fn create_networks(conn: &str, net: &str, out: &str) -> Res<()> {
+    for args in [vec!["--internal", "--disable-dns", net], vec![out]] {
+        let made = podman(conn)
+            .args(["network", "create"])
+            .args(&args)
+            .stdout(Stdio::null())
+            .output()
+            .map_err(|e| fail!("podman: {e}"))?;
+        if !made.status.success() {
+            return Err(fail!(
+                "Could not create the sandbox network: {}",
+                String::from_utf8_lossy(&made.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Wait for the agent to exit. On a signal, stop the container: the program
+/// in it may ignore signals.
+fn wait_for_agent(agent: &mut Child, conn: &str, run_name: &str) -> Option<ExitStatus> {
+    let mut stopping = false;
+    loop {
+        match agent.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if !stopping && signals::received() {
+            stopping = true;
+            quiet(podman(conn).args(["stop", "-t", "5", run_name]));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Warn about `.git` folders that appeared during the run.
+fn warn_planted(planted: &[String]) {
+    if planted.is_empty() {
+        return;
+    }
+    eprintln!(
+        "\n  WARNING: new git folders appeared inside this repo during the run:\n{}\n  \
+         git obeys the config in such a folder, so running git there (even a shell\n  \
+         prompt that shows git status) can run commands on this Mac. Check or delete\n  \
+         them before going into those folders.\n",
+        planted
+            .iter()
+            .map(|p| format!("    {p}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// Run the harness (or a shell) in the sandbox. Returns its exit code.
+pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
+    let harness_name = opts.harness.clone().unwrap_or_else(|| config::default_harness(conf));
+    if !harness_names().contains(&harness_name) {
+        return Err(fail!("Unknown harness '{harness_name}'."));
+    }
+    let provider_name = opts.provider.clone().unwrap_or_else(|| providers.default.clone());
+    let provider = &providers.providers[&provider_name];
+    let model = opts
+        .model
+        .clone()
+        .or_else(|| conf.get(&format!("{provider_name}.model")).cloned())
+        .unwrap_or_else(|| provider.default_model.clone());
+    let conn = config::connection(conf);
+
+    let cwd = real(&std::env::current_dir().map_err(|e| fail!("Cannot find the current folder: {e}"))?);
+    // What the agent works on: a git repo, or with `pen scratch` either the
+    // --persist folder or a volume that is removed when the run ends.
+    let on_volume = opts.scratch && opts.persist.is_none();
+    let root = match &opts.persist {
+        Some(folder) => {
+            let folder = real(&cwd.join(expand(folder)));
+            if !folder.is_dir() {
+                return Err(fail!("--persist: {} is not an existing folder.", folder.display()));
+            }
+            check_guarded(&folder, conf)?;
+            folder
+        }
+        // Only a name here, for the hide patterns.
+        None if opts.scratch => PathBuf::from("/playpen-scratch"),
+        None => {
+            let root = find_repo(conf)?;
+            check_repo(&root, conf)?;
+            root
+        }
+    };
+    let harness = load_harness(&harness_name)?;
+    // A volume can't be looked through from here; the fence still hides by name.
+    let (hidden, notes, patterns) = if on_volume {
+        let patterns = secrets::rules_text(&pattern_files(&root)).map_err(|e| fail!("Refusing to start: {e}"))?;
+        (Vec::new(), Vec::new(), patterns)
+    } else {
+        find_hidden(&root)?
+    };
+    if let Some(bad) = hidden.iter().find(|h| h.rel == ".git" || h.rel.starts_with(".git/")) {
+        return Err(fail!(
+            "Refusing to start: {} ({}) is inside .git, which can't be hidden.",
+            bad.rel,
+            bad.why
+        ));
+    }
+    let nested_before = if on_volume {
+        Default::default()
+    } else {
+        nested_git(&root)
+    };
+
+    let packages = config::packages(conf, &harness_name)?;
+    let what = if opts.shell { "shell" } else { harness_name.as_str() };
+    if on_volume {
+        eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
+        eprintln!("playpen: nothing is kept when this run ends; use --persist=FOLDER to keep it");
+    } else {
+        eprintln!("playpen: {what} on {}, model {provider_name}/{model}", root.display());
+    }
+    if !packages.is_empty() {
+        eprintln!("playpen: packages: {}", packages.join(", "));
+    }
+    print_hidden(&hidden, &notes);
+    print_network(opts.internet, provider.cloud, &provider_name);
+
+    check_machine(&conn)?;
+    if !opts.shell {
+        check_health(provider)?;
+    }
+    let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages)?;
+    let key = if provider.cloud {
+        Some(read_key(&provider_name, conf)?)
+    } else {
+        None
+    };
+
+    let run_name = new_run_name()?;
+    let logs = data_dir().join("logs");
+    fs::create_dir_all(&logs).map_err(|e| fail!("Cannot create {}: {e}", logs.display()))?;
+    prune_logs(&logs);
+    let mut cleanup = Cleanup {
+        conn: conn.clone(),
+        run_name: run_name.clone(),
+        log_path: logs.join(format!("{run_name}.log")),
+        gateway: None,
+    };
+
+    // Harness config: written by the tool, mounted read-only.
+    let vars = model_vars(&provider_name, provider, &model, &packages);
+    let configs: Vec<String> = harness
+        .config
+        .iter()
+        .map(|file| render(&harness_name, file, &provider_name, &vars))
+        .collect::<Res<_>>()?;
+
+    let env = agent_env(&harness.env, opts.internet);
+
+    let mut gateway_config = serde_json::json!({
+        "route": {
+            "name": provider_name,
+            "upstream": provider.upstream,
+            "paths": provider.paths,
+            "auth_header": provider.auth_header,
+            "auth_format": provider.auth_format,
+        },
+        "key": key,
+        "internet": opts.internet,
+    });
+    drop(key);
+
+    signals::watch();
+    collect_garbage(&conn);
+    check_interrupted()?;
+
+    let net = format!("{run_name}-net");
+    let out = format!("{run_name}-out");
+    create_networks(&conn, &net, &out)?;
+    // The gateway serves the agent's network only, not the outbound one.
+    gateway_config["clients"] = network_range(&conn, &net)?.into();
+    check_interrupted()?;
+    let gateway_ip = start_gateway(&mut cleanup, &images.gateway, gateway_config.to_string())?;
+    drop(gateway_config);
+    check_interrupted()?;
+
+    // The agent container. All isolation is decided here.
+    let files = format!("{run_name}-files");
+    let start_in = if opts.scratch {
+        ""
+    } else {
+        cwd.strip_prefix(&root).ok().and_then(Path::to_str).unwrap_or("")
+    };
+    let workspace_mount = if on_volume {
+        volume_mount(&format!("{run_name}-scratch"), None, RAW_REPO, false)
+    } else {
+        mount(&root, RAW_REPO, false)
+    };
+    let fence_config = serde_json::json!({
+        "patterns": patterns,
+        "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
+        "cwd": start_in,
+    });
+    let mut run_files = BTreeMap::from([("fence.json".to_string(), fence_config.to_string())]);
+    for (index, content) in configs.iter().enumerate() {
+        run_files.insert(format!("config-{index}"), content.clone());
+    }
+    fill_run_volume(&conn, &files, &images.fence, &run_files)?;
+    check_interrupted()?;
+    let mut cmd = podman(&conn);
+    cmd.args(["run", "--rm", "-i"]);
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        cmd.arg("-t");
+    }
+    cmd.args(["--name", &run_name])
+        // The file fence is the container's first process. It needs these two
+        // capabilities to mount itself at /workspace, and starts the harness
+        // with none, for good. Hiding files and keeping .git read-only is its job.
+        .args(["--cap-drop=all", "--cap-add=SYS_ADMIN,SETPCAP", "--device", "/dev/fuse"])
+        .args(["--security-opt=no-new-privileges", "--http-proxy=false"])
+        .args(["--network", &net])
+        .args(["--add-host", &format!("{GATEWAY_HOST}:{gateway_ip}")])
+        .args(["--workdir", "/"])
+        .args(["--mount", &format!("type=image,src={},dst=/playpen", images.fence)])
+        .args([
+            "--mount",
+            &volume_mount(&files, Some("fence.json"), "/playpen.json", true),
+        ])
+        .args(["--mount", &workspace_mount])
+        .args(["--entrypoint", "/playpen/file-fence"]);
+    let history = if on_volume {
+        format!("{run_name}-history")
+    } else {
+        history_volume(&harness_name, &root)
+    };
+    cmd.args(["--mount", &volume_mount(&history, None, &harness.history, false)]);
+    for (index, file) in harness.config.iter().enumerate() {
+        cmd.args([
+            "--mount",
+            &volume_mount(&files, Some(&format!("config-{index}")), &file.path, true),
+        ]);
+    }
+    for (name, value) in &env {
+        cmd.args(["--env", &format!("{name}={value}")]);
+    }
+    cmd.arg(&images.agent).args(["run", "/playpen.json", "--"]);
+    if opts.shell {
+        cmd.arg("bash");
+    } else {
+        cmd.args(&harness.command);
+    }
+    cmd.args(&opts.passthrough);
+
+    let mut agent = cmd.spawn().map_err(|e| fail!("Could not start the container: {e}"))?;
+    let status = wait_for_agent(&mut agent, &conn, &run_name);
+    drop(cleanup);
+    let after = if on_volume {
+        Default::default()
+    } else {
+        nested_git(&root)
+    };
+    let planted: Vec<String> = after.difference(&nested_before).cloned().collect();
+    warn_planted(&planted);
+    Ok(status.and_then(|s| s.code()).unwrap_or(130))
+}

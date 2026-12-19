@@ -1,0 +1,78 @@
+//! playpen (`pen`): run a coding agent in a locked-down container on a git repo.
+//!
+//! Everything about isolation, network, secrets and provider keys is decided
+//! here. Harnesses (harnesses/<name>/) only say how to start the agent.
+
+mod args;
+mod commands;
+mod config;
+mod error;
+mod gateway;
+mod harness;
+mod images;
+mod paths;
+mod podman;
+mod providers;
+mod repo;
+#[path = "../file-fence/src/rules.rs"]
+mod rules;
+mod run;
+mod secrets;
+mod signals;
+mod template;
+
+use args::Cli;
+use error::{Fail, Res};
+
+/// Where this tool's own repo lives (harnesses, providers, gateway source).
+const SELF_ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+const GATEWAY_HOST: &str = "gateway.playpen";
+const API_PORT: u16 = 8080;
+const PROXY_PORT: u16 = 3128;
+/// Where the real repo is mounted; only the file fence ever sees it.
+const RAW_REPO: &str = "/playpen-raw";
+
+/// Lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn dispatch(argv: &[String]) -> Res<i32> {
+    let providers = providers::load_providers()?;
+    let conf = config::load_config()?;
+    config::check_config(&conf, &providers)?;
+    let cloud: Vec<String> = providers
+        .providers
+        .iter()
+        .filter(|(_, p)| p.cloud)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let cli = match args::parse(argv, &harness::harness_names(), &cloud, &providers.default) {
+        Ok(cli) => cli,
+        // Help, or a mistake on the command line: clap words both.
+        Err(error) => {
+            let _ = error.print();
+            return Ok(error.exit_code());
+        }
+    };
+    match cli {
+        Cli::Run(opts) => run::run(&opts, &conf, &providers),
+        Cli::Build(names) => commands::cmd_build(&names, &conf),
+        Cli::Hide { global, patterns } => commands::cmd_hide(global, &patterns, &conf),
+        Cli::Hidden => commands::cmd_hidden(&conf),
+    }
+}
+
+fn main() {
+    if std::env::var_os("HOME").is_none_or(|home| home.is_empty()) {
+        eprintln!("pen: HOME is not set.");
+        std::process::exit(1);
+    }
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let code = dispatch(&argv).unwrap_or_else(|Fail(message)| {
+        eprintln!("pen: {message}");
+        1
+    });
+    std::process::exit(code);
+}

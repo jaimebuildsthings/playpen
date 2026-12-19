@@ -1,0 +1,49 @@
+# Model providers. To add one, add a [providers.<name>] table.
+#
+# A provider with `cloud = true` automatically gets a `--<name> [model]` flag
+# and reads its key from the 1Password reference in the config file
+# (`<name>.key = op://...`).
+#
+#   cloud           false for something on this Mac, true for an internet API
+#   upstream        scheme://host[:port] the gateway forwards to; nothing else
+#                   is reachable while this provider is selected
+#   paths           API paths the gateway forwards. One ending in "/" matches
+#                   everything under it; otherwise the path and its sub-paths
+#   base_path       appended to the gateway URL to form the API base URL
+#   api, thinking   wire format and reasoning style, in Pi's naming
+#   default_model   used when no model is given
+#   context_window, input   model details for harness config (optional)
+#   auth_header, auth_format   header the gateway sets with the key (cloud)
+#   health, health_hint   host:port on this Mac that must answer before
+#                   launch, and what to say when it doesn't (optional)
+
+# Used when no cloud provider flag is given.
+default = "ollama"
+
+[providers.ollama]
+cloud = false
+upstream = "http://host.containers.internal:11434"
+# Only the OpenAI-compatible API: no pulling, deleting or creating models.
+paths = ["/v1/"]
+base_path = "/v1"
+api = "openai-completions"
+thinking = "openai"
+default_model = "qwen3.8:27b"
+context_window = 64000
+input = ["text", "image"]
+health = "127.0.0.1:11434"
+health_hint = """
+Ollama isn't running on this Mac (nothing answered on 127.0.0.1:11434).
+  Start it with `ollama serve` or open the Ollama app, or use a cloud provider such as --openrouter."""
+
+[providers.openrouter]
+cloud = true
+upstream = "https://openrouter.ai"
+# Inference and model listing only: no key or credit management.
+paths = ["/api/v1/chat/completions", "/api/v1/responses", "/api/v1/messages", "/api/v1/models"]
+base_path = "/api/v1"
+api = "openai-completions"
+thinking = "openrouter"
+default_model = "openrouter/auto"
+auth_header = "Authorization"
+auth_format = "Bearer {}"

@@ -1,0 +1,147 @@
+//! Command-line behaviour that needs no container.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const PEN: &str = env!("CARGO_BIN_EXE_pen");
+
+/// A fresh folder holding a git repo and a config folder with these lines.
+fn setup(name: &str, config: &str) -> (PathBuf, PathBuf) {
+    let base = std::env::temp_dir().join(format!("playpen-cli-{}-{name}", std::process::id()));
+    let (repo, conf) = (base.join("repo"), base.join("config"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("config"), config).unwrap();
+    (repo, conf)
+}
+
+fn pen(cwd: &Path, conf: &Path, args: &[&str]) -> Output {
+    Command::new(PEN)
+        .args(args)
+        .current_dir(cwd)
+        .env("PLAYPEN_CONFIG_DIR", conf)
+        .output()
+        .unwrap()
+}
+
+fn git_init(dir: &Path) {
+    assert!(Command::new("git")
+        .args(["init", "-q", "--template="])
+        .arg(dir)
+        .status()
+        .unwrap()
+        .success());
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn refuses_outside_a_git_repo() {
+    let (dir, conf) = setup("plain", "root = /\n");
+    let out = pen(&dir, &conf, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("Not inside a git repo"), "{}", stderr(&out));
+}
+
+#[test]
+fn refuses_a_repo_outside_the_root() {
+    let (dir, conf) = setup("outside", "root = /usr   # somewhere else\n");
+    git_init(&dir);
+    let out = pen(&dir, &conf, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("is not a git repo under /usr "),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn refuses_a_protected_repo() {
+    let (dir, conf) = setup("protected", "");
+    git_init(&dir);
+    let real = std::fs::canonicalize(&dir).unwrap();
+    let config = format!(
+        "root = {}\nprotect = /usr, {}  # comment\n",
+        real.parent().unwrap().display(),
+        real.display()
+    );
+    std::fs::write(conf.join("config"), config).unwrap();
+    let out = pen(&dir, &conf, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("a protected repo"), "{}", stderr(&out));
+}
+
+#[test]
+fn help_lists_cloud_provider_flags() {
+    let (dir, conf) = setup("help", "");
+    let out = pen(&dir, &conf, &["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--openrouter"));
+}
+
+#[test]
+fn unknown_option_is_an_error() {
+    let (dir, conf) = setup("option", "");
+    let out = pen(&dir, &conf, &["--no-sandbox"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("--no-sandbox"));
+}
+
+#[test]
+fn unclear_config_is_an_error() {
+    for (name, config, expect) in [
+        ("unknown", "rooot = /usr\n", "unknown setting"),
+        ("twice", "protect = /usr\nprotect = /bin\n", "given twice"),
+        ("missing", "protect = /no/such/folder\n", "not an existing folder"),
+        ("relative", "root = Code\n", "not an existing folder"),
+        ("nokey", "ollama.key = op://a/b/c\n", "unknown setting"),
+        ("junk", "just some words\n", "expected `name = value`"),
+        (
+            "package",
+            "pi.packages = npm:ok, bad name;rm\n",
+            "is not a package name",
+        ),
+        ("noharness", "nope.packages = npm:x\n", "unknown setting"),
+    ] {
+        let (dir, conf) = setup(name, config);
+        git_init(&dir);
+        let out = pen(&dir, &conf, &[]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(stderr(&out).contains(expect), "{name}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn a_planted_nested_git_folder_cannot_redirect_the_repo() {
+    // A .git in a subfolder that points git at another folder must not
+    // change which folder pen treats as the repo.
+    let (dir, conf) = setup("nested", "");
+    git_init(&dir);
+    let sub = dir.join("sub");
+    git_init(&sub);
+    let victim = dir.parent().unwrap().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    let set = Command::new("git")
+        .arg("-C")
+        .arg(&sub)
+        .args(["config", "core.worktree"])
+        .arg(&victim)
+        .status()
+        .unwrap();
+    assert!(set.success());
+    let out = pen(&sub, &conf, &["hidden"]);
+    let repo_name = format!("/repos/{}-", dir.file_name().unwrap().to_string_lossy());
+    assert!(stderr(&out).contains(&repo_name), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("/repos/victim-"), "{}", stderr(&out));
+}
+
+#[test]
+fn refuses_a_missing_persist_folder() {
+    let (dir, conf) = setup("persist", "");
+    let out = pen(&dir, &conf, &["scratch", "--persist=/no/such/playpen-scratch"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("not an existing folder"), "{}", stderr(&out));
+}

@@ -1,0 +1,240 @@
+//! The command line. Harness and cloud provider names come from files, so
+//! the commands are built at run time.
+
+use crate::paths::config_file;
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::{Arg, ArgAction, ArgMatches, Command};
+
+/// What a run was asked to do.
+#[derive(Debug, Default)]
+pub(crate) struct Opts {
+    pub(crate) harness: Option<String>,
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) internet: bool,
+    pub(crate) rebuild: bool,
+    pub(crate) shell: bool,
+    /// Work in an empty scratch space instead of a git repo.
+    pub(crate) scratch: bool,
+    /// With `scratch`: the folder to work in, so the work is kept.
+    pub(crate) persist: Option<String>,
+    pub(crate) passthrough: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Cli {
+    Run(Opts),
+    Build(Vec<String>),
+    Hide { global: bool, patterns: Vec<String> },
+    Hidden,
+}
+
+/// The arguments `pen` and `pen scratch` share.
+fn run_args(harnesses: &[String], cloud: &[String], local: &str) -> Vec<Arg> {
+    let flag = |name: &'static str, help: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(help);
+    let providers = cloud.iter().map(|name| {
+        Arg::new(name)
+            .long(name)
+            .value_name("MODEL")
+            .num_args(0..=1)
+            .value_parser(NonEmptyStringValueParser::new())
+            .conflicts_with_all(cloud.iter().filter(|other| *other != name))
+            .help(format!("Use {name} instead of local {local}"))
+    });
+    let harness = Arg::new("harness")
+        .value_name("HARNESS")
+        .value_parser(PossibleValuesParser::new(harnesses))
+        .help("Defaults to the `harness` config value, or pi");
+    let passthrough = Arg::new("harness_args")
+        .value_name("HARNESS ARGS")
+        .num_args(0..)
+        .last(true)
+        .allow_hyphen_values(true)
+        .help("Passed to the harness as they are");
+    std::iter::once(harness)
+        .chain(providers)
+        .chain([
+            flag("internet", "Allow public internet access for this run"),
+            flag("rebuild", "Rebuild the images first"),
+            flag("shell", "Start bash in the same sandbox instead of the harness"),
+            passthrough,
+        ])
+        .collect()
+}
+
+fn command(harnesses: &[String], cloud: &[String], local: &str) -> Command {
+    let run = run_args(harnesses, cloud, local);
+    let persist = Arg::new("persist")
+        .long("persist")
+        .value_name("FOLDER")
+        .value_parser(NonEmptyStringValueParser::new())
+        .help("Work in FOLDER, so files and chat history are kept");
+    let built = Arg::new("harness")
+        .value_name("HARNESS")
+        .num_args(0..)
+        .value_parser(PossibleValuesParser::new(harnesses));
+    let global = Arg::new("global")
+        .long("global")
+        .action(ArgAction::SetTrue)
+        .help("Everywhere, not only in this repo");
+    let pattern = Arg::new("pattern").value_name("PATTERN").num_args(1..).required(true);
+    Command::new("pen")
+        .about("Runs a coding agent in a container on the current git repo.")
+        .after_help(format!("config: {}", config_file().display()))
+        .args(&run)
+        .args_conflicts_with_subcommands(true)
+        .subcommand(
+            Command::new("scratch")
+                .about("The same in an empty scratch space, from any folder; nothing is kept")
+                .args(&run)
+                .arg(persist),
+        )
+        .subcommand(
+            Command::new("build")
+                .about("Rebuild the images (updates the harness)")
+                .arg(built),
+        )
+        .subcommand(
+            Command::new("hide")
+                .about("Always hide files matching PATTERN")
+                .args([global, pattern]),
+        )
+        .subcommand(Command::new("hidden").about("Show what would be hidden in this repo"))
+}
+
+fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
+    matches
+        .get_many::<String>(name)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+fn run_opts(matches: &ArgMatches, harnesses: &[String], cloud: &[String]) -> Opts {
+    let provider = cloud.iter().find(|name| matches.value_source(name.as_str()).is_some());
+    let mut opts = Opts {
+        harness: matches.get_one::<String>("harness").cloned(),
+        provider: provider.cloned(),
+        model: provider.and_then(|name| matches.get_one::<String>(name).cloned()),
+        internet: matches.get_flag("internet"),
+        rebuild: matches.get_flag("rebuild"),
+        shell: matches.get_flag("shell"),
+        passthrough: strings(matches, "harness_args"),
+        ..Opts::default()
+    };
+    // `--openrouter pi`: the harness was read as the model.
+    if opts.harness.is_none() && opts.model.as_ref().is_some_and(|model| harnesses.contains(model)) {
+        opts.harness = opts.model.take();
+    }
+    opts
+}
+
+/// Parse the command line (without the program name). `harnesses` and
+/// `cloud` are the known harness and cloud provider names, `local` the
+/// default provider. A request for help comes back as an error to print.
+pub(crate) fn parse(argv: &[String], harnesses: &[String], cloud: &[String], local: &str) -> Result<Cli, clap::Error> {
+    let line = std::iter::once("pen").chain(argv.iter().map(String::as_str));
+    let matches = command(harnesses, cloud, local).try_get_matches_from(line)?;
+    Ok(match matches.subcommand() {
+        Some(("build", sub)) => Cli::Build(strings(sub, "harness")),
+        Some(("hide", sub)) => Cli::Hide {
+            global: sub.get_flag("global"),
+            patterns: strings(sub, "pattern"),
+        },
+        Some(("hidden", _)) => Cli::Hidden,
+        Some(("scratch", sub)) => Cli::Run(Opts {
+            scratch: true,
+            persist: sub.get_one::<String>("persist").cloned(),
+            ..run_opts(sub, harnesses, cloud)
+        }),
+        _ => Cli::Run(run_opts(&matches, harnesses, cloud)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(args: &[&str]) -> Result<Cli, clap::Error> {
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        parse(&argv, &["pi".to_string()], &["openrouter".to_string()], "ollama")
+    }
+
+    fn run(args: &[&str]) -> Opts {
+        match cli(args) {
+            Ok(Cli::Run(opts)) => opts,
+            other => panic!("{args:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn default_arguments() {
+        let opts = run(&[]);
+        assert!(opts.harness.is_none() && opts.provider.is_none() && !opts.internet && !opts.scratch);
+    }
+
+    #[test]
+    fn passthrough_is_not_interpreted() {
+        let opts = run(&["pi", "--", "--internet", "-p", "hi"]);
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+        assert!(!opts.internet);
+        assert_eq!(opts.passthrough, ["--internet", "-p", "hi"]);
+    }
+
+    #[test]
+    fn cloud_provider_flag() {
+        assert_eq!(run(&["--openrouter"]).provider.as_deref(), Some("openrouter"));
+        assert!(run(&["--openrouter", "--internet"]).model.is_none());
+        assert_eq!(run(&["--openrouter", "a/b", "pi"]).model.as_deref(), Some("a/b"));
+        assert_eq!(run(&["--openrouter=a/b"]).model.as_deref(), Some("a/b"));
+        let opts = run(&["--openrouter", "pi"]);
+        assert!(opts.model.is_none());
+        assert_eq!(opts.provider.as_deref(), Some("openrouter"));
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn scratch_command() {
+        let opts = run(&["scratch", "pi"]);
+        assert!(opts.scratch && opts.persist.is_none());
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+        assert!(!run(&["pi", "--", "scratch"]).scratch);
+        assert_eq!(run(&["scratch", "--persist=/a b"]).persist.as_deref(), Some("/a b"));
+        let opts = run(&["scratch", "--internet", "--persist", "/x", "--", "-c"]);
+        assert!(opts.internet);
+        assert_eq!(opts.persist.as_deref(), Some("/x"));
+        assert_eq!(opts.passthrough, ["-c"]);
+    }
+
+    #[test]
+    fn other_commands() {
+        assert!(matches!(cli(&["build"]), Ok(Cli::Build(names)) if names.is_empty()));
+        assert!(matches!(cli(&["build", "pi"]), Ok(Cli::Build(names)) if names == ["pi"]));
+        assert!(matches!(cli(&["hidden"]), Ok(Cli::Hidden)));
+        assert!(matches!(cli(&["hide", "--global", "*.tfvars", "private/"]),
+                         Ok(Cli::Hide { global: true, patterns }) if patterns == ["*.tfvars", "private/"]));
+    }
+
+    #[test]
+    fn unknown_arguments_are_rejected() {
+        for args in [
+            &["--no-sandbox"][..],
+            &["nope"],
+            &["pi", "extra"],
+            &["--ollama"],
+            &["--openrouter", "--openrouter"],
+            &["--openrouter="],
+            &["--persist=/x"],
+            &["scratch", "--persist"],
+            &["scratch", "--persist="],
+            &["pi", "scratch"],
+            &["--scratch"],
+            &["build", "nope"],
+            &["hide"],
+            &["hide", "--global"],
+        ] {
+            assert!(cli(args).is_err(), "{args:?}");
+        }
+    }
+}

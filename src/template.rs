@@ -1,0 +1,162 @@
+//! Harness config templates: `{{name}}` placeholders in text or JSON.
+
+use crate::error::{fail, Res};
+use crate::harness::{harness_dir, ConfigFile};
+use crate::providers::Provider;
+use crate::{API_PORT, GATEWAY_HOST, PROXY_PORT};
+use std::fs;
+use std::path::Path;
+
+/// Placeholder names and their values.
+pub(crate) type Vars = [(&'static str, serde_json::Value)];
+
+/// What harness templates can refer to.
+pub(crate) fn model_vars(
+    provider_name: &str,
+    provider: &Provider,
+    model: &str,
+    packages: &[String],
+) -> [(&'static str, serde_json::Value); 9] {
+    use serde_json::json;
+    [
+        ("packages", json!(packages)),
+        ("proxy_url", json!(format!("http://{GATEWAY_HOST}:{PROXY_PORT}"))),
+        ("provider", json!(provider_name)),
+        ("model", json!(model)),
+        (
+            "base_url",
+            json!(format!("http://{GATEWAY_HOST}:{API_PORT}{}", provider.base_path)),
+        ),
+        ("api", json!(provider.api)),
+        ("thinking", json!(provider.thinking)),
+        ("context_window", json!(provider.context_window)),
+        ("input", json!(provider.input)),
+    ]
+}
+
+/// Replace {{name}} placeholders in text.
+fn fill_text(text: &str, vars: &Vars) -> String {
+    let mut text = text.to_string();
+    for (key, value) in vars {
+        let plain = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+        text = text.replace(&format!("{{{{{key}}}}}"), &plain);
+    }
+    text
+}
+
+/// Replace placeholders inside a JSON document. A string that is exactly one
+/// placeholder takes the value's own type, so "{{input}}" becomes a list.
+fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
+    use serde_json::Value;
+    match node {
+        Value::String(text) => match vars.iter().find(|(key, _)| *text == format!("{{{{{key}}}}}")) {
+            Some((_, value)) => *node = value.clone(),
+            None => *text = fill_text(text, vars),
+        },
+        Value::Array(items) => items.iter_mut().for_each(|item| fill_json(item, vars)),
+        Value::Object(map) => {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(key, mut value)| {
+                    fill_json(&mut value, vars);
+                    (fill_text(&key, vars), value)
+                })
+                .collect();
+        }
+        _ => {}
+    }
+}
+
+/// Fill in a harness config template for the selected model. A .json
+/// template is itself valid JSON; any other file is filled in as text.
+pub(crate) fn render(name: &str, file: &ConfigFile, provider: &str, vars: &Vars) -> Res<String> {
+    let dir = harness_dir(name);
+    let template = Path::new(&file.template);
+    if template.components().count() != 1 {
+        return Err(fail!("Harness {name}: template must be a file name: {}", file.template));
+    }
+    let specific = match (template.file_stem(), template.extension()) {
+        (Some(stem), Some(ext)) => {
+            format!("{}.{provider}.{}", stem.to_string_lossy(), ext.to_string_lossy())
+        }
+        _ => format!("{}.{provider}", file.template),
+    };
+    let path = if dir.join(&specific).is_file() {
+        dir.join(specific)
+    } else {
+        dir.join(template)
+    };
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(fail!(
+            "Harness {name}: {} must be a regular file, not a link.",
+            path.display()
+        ));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| fail!("Cannot read {}: {e}", path.display()))?;
+    let filled = if file.template.ends_with(".json") {
+        let mut document: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| fail!("{}: not valid JSON: {e}", path.display()))?;
+        fill_json(&mut document, vars);
+        serde_json::to_string_pretty(&document).expect("a JSON value always serializes") + "\n"
+    } else {
+        fill_text(&text, vars)
+    };
+    if filled.contains("{{") {
+        return Err(fail!("{}: unknown placeholder.", path.display()));
+    }
+    Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::load_harness;
+    use crate::providers::load_providers;
+    use std::collections::BTreeMap;
+
+    fn pi_config(provider: &str, model: &str) -> BTreeMap<String, serde_json::Value> {
+        let providers = load_providers().unwrap();
+        let vars = model_vars(
+            provider,
+            &providers.providers[provider],
+            model,
+            &["npm:pi-example".to_string()],
+        );
+        let harness = load_harness("pi").unwrap();
+        harness
+            .config
+            .iter()
+            .map(|f| {
+                (
+                    f.path.clone(),
+                    serde_json::from_str(&render("pi", f, provider, &vars).unwrap()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pi_local_config() {
+        let files = pi_config("ollama", "qwen3.8:27b");
+        let models = &files["/root/.pi/agent/models.json"]["providers"];
+        assert_eq!(models.as_object().unwrap().len(), 1);
+        let ollama = &models["ollama"];
+        assert_eq!(ollama["baseUrl"], "http://gateway.playpen:8080/v1");
+        assert_eq!(ollama["models"][0]["id"], "qwen3.8:27b");
+        assert_eq!(ollama["models"][0]["reasoning"], true);
+        assert_eq!(ollama["models"][0]["contextWindow"], 64000);
+        let settings = &files["/root/.pi/agent/settings.json"];
+        assert_eq!(settings["defaultProjectTrust"], "never");
+        assert_eq!(settings["defaultModel"], "qwen3.8:27b");
+        assert_eq!(settings["defaultProvider"], "ollama");
+    }
+
+    #[test]
+    fn pi_openrouter_config_has_no_key_or_models() {
+        let files = pi_config("openrouter", "x/y");
+        let openrouter = &files["/root/.pi/agent/models.json"]["providers"]["openrouter"];
+        assert_eq!(openrouter["apiKey"], "playpen-gateway");
+        assert_eq!(openrouter["baseUrl"], "http://gateway.playpen:8080/api/v1");
+        assert!(openrouter.get("models").is_none());
+    }
+}

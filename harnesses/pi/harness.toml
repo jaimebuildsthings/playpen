@@ -1,0 +1,30 @@
+# Pi coding agent.
+#
+# Settings are explained in ../README.md.
+
+# Start command inside the container. Arguments after `--` are appended.
+command = ["pi"]
+
+# Where the harness stores chat history. playpen mounts a per-repo folder here.
+history = "/root/.pi/agent/sessions"
+
+[env]
+# No version checks or catalog refreshes from pi.dev.
+PI_OFFLINE = "1"
+# Stops a repo's .pi/settings.json from redirecting where history goes.
+PI_CODING_AGENT_SESSION_DIR = "/root/.pi/agent/sessions"
+
+# Config files, filled in per run and mounted read-only.
+[[config]]
+path = "/root/.pi/agent/settings.json"
+template = "settings.json"
+
+[[config]]
+path = "/root/.pi/agent/models.json"
+template = "models.json"
+
+# For the pi-web-access package: its requests go through the gateway's proxy,
+# which only answers on `--internet` runs. Unused without that package.
+[[config]]
+path = "/root/.pi/agent/web-search.json"
+template = "web-search.json"

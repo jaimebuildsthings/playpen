@@ -1,0 +1,13 @@
+target/
+.agents/
+.claude/
+.DS_Store
+
+# never commit secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets/

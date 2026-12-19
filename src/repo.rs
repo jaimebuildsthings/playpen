@@ -1,0 +1,216 @@
+//! The repo a run works on: finding it, refusing unsafe ones, and what is
+//! hidden in it.
+
+use crate::config::{code_root, Conf};
+use crate::error::{fail, Res};
+use crate::paths::{config_dir, config_file, data_dir, expand, home, real};
+use crate::{hex, secrets, SELF_ROOT};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The repo the current folder belongs to: the outermost folder holding a
+/// `.git`, looking no higher than `root` (or the home folder). git itself is
+/// not asked, because a `.git` planted in a subfolder can point it anywhere.
+pub(crate) fn find_repo(conf: &Conf) -> Res<PathBuf> {
+    let cwd = real(&std::env::current_dir().map_err(|e| fail!("Cannot find the current folder: {e}"))?);
+    let stop = [code_root(conf), Some(real(&home()))]
+        .into_iter()
+        .flatten()
+        .find(|top| cwd.starts_with(top));
+    let mut found = None;
+    for dir in cwd.ancestors() {
+        if stop.as_deref() == Some(dir) {
+            break;
+        }
+        if dir.join(".git").symlink_metadata().is_ok() {
+            found = Some(dir.to_path_buf());
+        }
+    }
+    let root = found.ok_or_else(|| fail!("Not inside a git repo."))?;
+    if root
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(fail!("Refusing to run: {}/.git is a symlink.", root.display()));
+    }
+    Ok(root)
+}
+
+/// `.git` entries below the repo root (submodules, nested repos), as paths
+/// relative to the root. git commands run in those folders on the Mac obey
+/// their config, so the agent must not be able to write them.
+pub(crate) fn nested_git(root: &Path) -> BTreeSet<String> {
+    fn walk(dir: &Path, rel: &str, top: bool, out: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let child = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if name == ".git" {
+                if !top {
+                    out.insert(child);
+                }
+            } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&entry.path(), &child, false, out);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(root, "", true, &mut out);
+    out
+}
+
+/// Refuse repos the agent must not be given.
+pub(crate) fn check_repo(root: &Path, conf: &Conf) -> Res<()> {
+    if let Some(code) = code_root(conf) {
+        if root == code || !root.starts_with(&code) {
+            return Err(fail!(
+                "Refusing to run: {} is not a git repo under {} (`root` in {}).",
+                root.display(),
+                code.display(),
+                config_file().display()
+            ));
+        }
+    }
+    check_guarded(root, conf)
+}
+
+/// Refuse a folder that is, or holds, something the agent must never be
+/// given: playpen itself, a protected repo, or playpen's own files.
+pub(crate) fn check_guarded(root: &Path, conf: &Conf) -> Res<()> {
+    let mut guarded = vec![("playpen's own repo", PathBuf::from(SELF_ROOT))];
+    let protect = conf.get("protect").map_or("", String::as_str);
+    guarded.extend(
+        protect
+            .split(',')
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| ("a protected repo", expand(p))),
+    );
+    for (label, path) in guarded {
+        let path = real(&path);
+        if root.starts_with(&path) || path.starts_with(root) {
+            return Err(fail!(
+                "Refusing to run: {} is, or contains, {label} ({}).",
+                root.display(),
+                path.display()
+            ));
+        }
+    }
+    for (label, path) in [("config", config_dir()), ("data", data_dir())] {
+        let path = real(&path);
+        if path.starts_with(root) {
+            return Err(fail!(
+                "Refusing to run: playpen's {label} folder ({}) is inside this repo, where the agent could change it.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A name for the repo that is unique to its path.
+pub(crate) fn repo_id(root: &Path) -> String {
+    let digest = hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    format!(
+        "{}-{}",
+        root.file_name().unwrap_or_default().to_string_lossy(),
+        &digest[..10]
+    )
+}
+
+/// The user's pattern files: the global one, then this repo's.
+pub(crate) fn pattern_files(root: &Path) -> [PathBuf; 2] {
+    [
+        config_dir().join("hide"),
+        config_dir().join("repos").join(repo_id(root)).join("hide"),
+    ]
+}
+
+/// What is hidden in a repo: (hidden paths, notes, every pattern in use).
+pub(crate) fn find_hidden(root: &Path) -> Res<(Vec<secrets::Hidden>, Vec<String>, String)> {
+    let patterns = secrets::rules_text(&pattern_files(root)).map_err(|e| fail!("Refusing to start: {e}"))?;
+    let rules = secrets::parse_patterns(&patterns).map_err(|e| fail!("Refusing to start: {e}"))?;
+    let (hidden, notes) = secrets::scan(root, &rules).map_err(|problems| {
+        fail!(
+            "Refusing to start: some of the repo can't be checked or hidden:\n{}",
+            problems.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n")
+        )
+    })?;
+    Ok((hidden, notes, patterns))
+}
+
+pub(crate) fn print_hidden(hidden: &[secrets::Hidden], notes: &[String]) {
+    if hidden.is_empty() && notes.is_empty() {
+        eprintln!("playpen: no secret files found to hide");
+        return;
+    }
+    eprintln!("playpen: hidden from the container ({}):", hidden.len());
+    for item in hidden {
+        let slash = if item.is_dir { "/" } else { "" };
+        if item.why.starts_with("matches") {
+            eprintln!("  {}{slash}", item.rel);
+        } else {
+            eprintln!("  {}{slash}  ({})", item.rel, item.why);
+        }
+    }
+    for note in notes {
+        eprintln!("  {note}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conf(pairs: &[(&str, &str)]) -> Conf {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn without_a_root_any_repo_is_allowed_except_protected_ones() {
+        let conf = conf(&[("protect", "/srv/work/a")]);
+        check_repo(Path::new("/srv/work/project"), &conf).unwrap();
+        check_repo(Path::new("/elsewhere/project"), &conf).unwrap();
+        assert!(check_repo(Path::new("/srv/work/a"), &conf).is_err());
+        assert!(check_repo(Path::new(SELF_ROOT), &conf).is_err());
+        // A repo that holds playpen's own config (such as the home folder) is refused.
+        assert!(check_repo(&real(&home()), &conf).is_err());
+    }
+
+    #[test]
+    fn root_and_protected_repos_come_from_the_config() {
+        let conf = conf(&[("root", "/srv/work"), ("protect", "/srv/work/a, ~/b,")]);
+        check_repo(Path::new("/srv/work/project"), &conf).unwrap();
+        check_repo(Path::new("/srv/work/group/project"), &conf).unwrap();
+        for bad in [
+            "/srv/work",
+            "/srv",
+            "/srv/other/project",
+            "/srv/work/a",
+            "/srv/work/a/sub",
+            "/tmp/x",
+        ] {
+            assert!(check_repo(Path::new(bad), &conf).is_err(), "{bad}");
+        }
+        let conf = self::conf(&[("root", "~"), ("protect", "~/b")]);
+        check_repo(&home().join("c"), &conf).unwrap();
+        assert!(check_repo(&home().join("b"), &conf).is_err());
+    }
+
+    #[test]
+    fn own_repo_is_always_refused() {
+        let me = PathBuf::from(SELF_ROOT);
+        let parent = me.parent().unwrap();
+        let conf = conf(&[("root", parent.parent().unwrap().to_str().unwrap())]);
+        check_repo(&parent.join("some-other-project"), &conf).unwrap();
+        for bad in [me.clone(), me.join("sub"), parent.to_path_buf()] {
+            assert!(check_repo(&bad, &conf).is_err(), "{}", bad.display());
+        }
+    }
+}
