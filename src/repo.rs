@@ -85,6 +85,17 @@ pub(crate) fn check_repo(root: &Path, conf: &Conf) -> Res<()> {
 /// Refuse a folder that is, or holds, something the agent must never be
 /// given: playpen itself, a protected repo, or playpen's own files.
 pub(crate) fn check_guarded(root: &Path, conf: &Conf) -> Res<()> {
+    if let Some(inside) = guarded_inside(root, conf)?.first() {
+        return Err(fail!(
+            "Refusing to run: {} contains playpen's own repo or a protected repo ({inside}).",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// playpen's own repo and the protected ones.
+fn guarded(conf: &Conf) -> Vec<(&'static str, PathBuf)> {
     let mut guarded = vec![("playpen's own repo", PathBuf::from(SELF_ROOT))];
     let protect = conf.get("protect").map_or("", String::as_str);
     guarded.extend(
@@ -93,14 +104,33 @@ pub(crate) fn check_guarded(root: &Path, conf: &Conf) -> Res<()> {
             .filter(|p| !p.trim().is_empty())
             .map(|p| ("a protected repo", expand(p))),
     );
-    for (label, path) in guarded {
+    guarded
+}
+
+/// The guarded repos inside `root`, as paths relative to it. Refuses a
+/// `root` that is one, is inside one, or holds playpen's own files.
+pub(crate) fn guarded_inside(root: &Path, conf: &Conf) -> Res<Vec<String>> {
+    let mut inside = Vec::new();
+    for (label, path) in guarded(conf) {
         let path = real(&path);
-        if root.starts_with(&path) || path.starts_with(root) {
+        if root.starts_with(&path) {
             return Err(fail!(
-                "Refusing to run: {} is, or contains, {label} ({}).",
+                "Refusing to run: {} is, or is inside, {label} ({}).",
                 root.display(),
                 path.display()
             ));
+        }
+        if let Ok(rel) = path.strip_prefix(root) {
+            // A name that is not text can't be named to the fence, so the
+            // whole folder is refused.
+            let rel = rel.to_str().ok_or_else(|| {
+                fail!(
+                    "Refusing to run: {} contains {label} ({}).",
+                    root.display(),
+                    path.display()
+                )
+            })?;
+            inside.push(rel.to_string());
         }
     }
     for (label, path) in [("config", config_dir()), ("data", data_dir())] {
@@ -112,7 +142,7 @@ pub(crate) fn check_guarded(root: &Path, conf: &Conf) -> Res<()> {
             ));
         }
     }
-    Ok(())
+    Ok(inside)
 }
 
 /// A name for the repo that is unique to its path.
@@ -125,6 +155,80 @@ pub(crate) fn repo_id(root: &Path) -> String {
     )
 }
 
+/// The folder `--org NAME` names: NAME under `root`, or a path. Also the
+/// guarded repos inside it, relative to it, which the agent must not get.
+pub(crate) fn find_org(name: &str, conf: &Conf, cwd: &Path) -> Res<(PathBuf, Vec<String>)> {
+    let path_like = name.contains('/') || name.starts_with('~') || name.starts_with('.');
+    let folder = match (path_like, code_root(conf)) {
+        (true, _) => real(&cwd.join(expand(name))),
+        (false, Some(code)) => real(&code.join(name)),
+        (false, None) => {
+            return Err(fail!(
+                "--org {name}: give a path, or set `root` in {} to the folder that holds {name}.",
+                config_file().display()
+            ))
+        }
+    };
+    if !folder.is_dir() {
+        return Err(fail!("--org: {} is not an existing folder.", folder.display()));
+    }
+    if folder.join(".git").symlink_metadata().is_ok() {
+        return Err(fail!(
+            "--org: {} is itself a git repo; run pen there instead.",
+            folder.display()
+        ));
+    }
+    if let Some(code) = code_root(conf) {
+        if folder == code || !folder.starts_with(&code) {
+            return Err(fail!(
+                "Refusing to run: {} is not a folder under {} (`root` in {}).",
+                folder.display(),
+                code.display(),
+                config_file().display()
+            ));
+        }
+    }
+    let kept_out = guarded_inside(&folder, conf)?;
+    Ok((folder, kept_out))
+}
+
+/// The git repos directly inside an `--org` folder, by folder name. Links
+/// are not followed, and a `.git` that is not a real folder does not count.
+pub(crate) fn org_repos(folder: &Path) -> Res<Vec<String>> {
+    let entries = std::fs::read_dir(folder).map_err(|e| fail!("Cannot read {}: {e}", folder.display()))?;
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            entry
+                .path()
+                .join(".git")
+                .symlink_metadata()
+                .is_ok_and(|git| git.is_dir())
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail!(
+            "--org: there are no git repos directly inside {}.",
+            folder.display()
+        ));
+    }
+    Ok(names)
+}
+
+/// Every pattern file that applies in an `--org` folder: the global one,
+/// the folder's own, and that of each repo in it.
+pub(crate) fn org_pattern_files(folder: &Path, repos: &[String]) -> Vec<PathBuf> {
+    let [global, own] = pattern_files(folder);
+    let of_repos = repos.iter().map(|name| {
+        let [_, repo] = pattern_files(&folder.join(name));
+        repo
+    });
+    [global, own].into_iter().chain(of_repos).collect()
+}
+
 /// The user's pattern files: the global one, then this repo's.
 pub(crate) fn pattern_files(root: &Path) -> [PathBuf; 2] {
     [
@@ -135,7 +239,12 @@ pub(crate) fn pattern_files(root: &Path) -> [PathBuf; 2] {
 
 /// What is hidden in a repo: (hidden paths, notes, every pattern in use).
 pub(crate) fn find_hidden(root: &Path) -> Res<(Vec<secrets::Hidden>, Vec<String>, String)> {
-    let patterns = secrets::rules_text(&pattern_files(root)).map_err(|e| fail!("Refusing to start: {e}"))?;
+    find_hidden_with(root, &pattern_files(root))
+}
+
+/// The same, with the pattern files given.
+pub(crate) fn find_hidden_with(root: &Path, files: &[PathBuf]) -> Res<(Vec<secrets::Hidden>, Vec<String>, String)> {
+    let patterns = secrets::rules_text(files).map_err(|e| fail!("Refusing to start: {e}"))?;
     let rules = secrets::parse_patterns(&patterns).map_err(|e| fail!("Refusing to start: {e}"))?;
     let (hidden, notes) = secrets::scan(root, &rules).map_err(|problems| {
         fail!(

@@ -30,6 +30,10 @@ struct Config {
     /// Let the agent change the repo's `.git`, except what git would run.
     #[serde(default)]
     git_work: bool,
+    /// With `git_work`: the repos it covers, as folders under the root, when
+    /// that is not one repo at the root.
+    #[serde(default)]
+    git_roots: Vec<String>,
     /// What `enter` starts: the agent, for a task pane.
     #[serde(default)]
     task_command: Vec<String>,
@@ -121,7 +125,9 @@ fn c(text: &str) -> CString {
 /// status.
 pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     let config = load(config_path)?;
-    let policy = Policy::new(&config.patterns, &config.hidden)?.with_git_work(config.git_work);
+    let policy = Policy::new(&config.patterns, &config.hidden)?
+        .with_git_work(config.git_work)
+        .with_git_roots(&config.git_roots);
     // Nothing else runs in this process yet, so changing its environment is safe.
     std::env::set_var("PATH", path_with_tools());
 

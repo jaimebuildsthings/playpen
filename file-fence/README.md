@@ -20,6 +20,8 @@ name, and a Mac disk also answers to other spellings (`.ENV` opens `.env`).
   With `git_work` the repo's own `.git` is writable, apart from what git
   runs or obeys: `hooks`, and `config`, which may only gain branches and
   github.com remotes (checked when git renames `config.lock` into place).
+  `git_roots` names the repos this covers when they are folders under the
+  root and not the root itself.
 - **No hard links**, and the fence itself never follows a symlink.
 - Everything else is passed to the repo unchanged, live.
 
@@ -55,7 +57,7 @@ the gateway, for a pane with another agent. `pen` starts that agent with
 ## Config (`/playpen.json`)
 
 ```json
-{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder", "git_work": false, "task_command": ["pi"] }
+{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "cwd": "sub/folder", "git_work": false, "git_roots": [], "task_command": ["pi"] }
 ```
 
 ## Limits

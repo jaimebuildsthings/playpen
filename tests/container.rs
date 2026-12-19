@@ -455,24 +455,7 @@ fn github_gives_a_repo_token_git_writes_and_github_hosts_only() {
     git(&["config", "user.email", "tester@example.com"]);
     let config_before = fs::read_to_string(sandbox.repo.join(".git/config")).unwrap();
 
-    // A throwaway app key, handed over by a stand-in for the 1Password CLI.
-    let bin = sandbox.base.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let app_key = sandbox.base.join("app-key");
-    let made = Command::new("openssl")
-        .args(["genrsa", "-out"])
-        .arg(&app_key)
-        .arg("2048")
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "openssl genrsa: {}", text(&made.stderr));
-    fs::write(bin.join("op"), format!("#!/bin/sh\ncat '{}'\n", app_key.display())).unwrap();
-    fs::set_permissions(bin.join("op"), fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut config = fs::read_to_string(sandbox.config.join("config")).unwrap();
-    config.push_str("github.app = Iv1.test\ngithub.key = op://test/fake/app-key\n");
-    fs::write(sandbox.config.join("config"), config).unwrap();
-    let (api, asked) = start_fake_github();
+    let (path, api, asked) = fake_github_app(&sandbox);
 
     let script = sandbox.canary_probes()
         + r#"
@@ -550,6 +533,141 @@ echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.c
         .output()
         .unwrap();
     assert_eq!(text(&leaked.stdout), "", "token written to disk");
+}
+
+/// A throwaway GitHub App for the sandbox's config: its key, handed over by
+/// a stand-in for the 1Password CLI, and a stand-in API. Returns the PATH to
+/// run `pen` with, the API's port, and what the API was asked.
+fn fake_github_app(sandbox: &Sandbox) -> (String, u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let bin = sandbox.base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let app_key = sandbox.base.join("app-key");
+    let made = Command::new("openssl")
+        .args(["genrsa", "-out"])
+        .arg(&app_key)
+        .arg("2048")
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "openssl genrsa: {}", text(&made.stderr));
+    fs::write(bin.join("op"), format!("#!/bin/sh\ncat '{}'\n", app_key.display())).unwrap();
+    fs::set_permissions(bin.join("op"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut config = fs::read_to_string(sandbox.config.join("config")).unwrap();
+    config.push_str("github.app = Iv1.test\ngithub.key = op://test/fake/app-key\n");
+    fs::write(sandbox.config.join("config"), config).unwrap();
+    let (api, asked) = start_fake_github();
+    (path, api, asked)
+}
+
+#[test]
+fn org_gives_every_repo_in_a_folder_with_the_same_limits() {
+    let sandbox = Sandbox::new();
+    let org_name = format!("org-{}", sandbox.repo.file_name().unwrap().to_string_lossy());
+    let org = sandbox.base.join(&org_name);
+    let git = |repo: &str, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(org.join(repo))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    for repo in ["api", "web"] {
+        fs::create_dir_all(org.join(repo)).unwrap();
+        git(repo, &["init", "-q"]);
+        git(
+            repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("git@github.com:playpen-test/{repo}.git"),
+            ],
+        );
+        git(repo, &["config", "user.name", "Pen Tester"]);
+        git(repo, &["config", "user.email", "tester@example.com"]);
+    }
+    fs::create_dir_all(org.join("notes")).unwrap();
+    // A protected repo in the folder is kept out, not a reason to refuse.
+    fs::create_dir_all(org.join("vault")).unwrap();
+    git("vault", &["init", "-q"]);
+    fs::write(org.join("vault/plans.txt"), MARK).unwrap();
+    let mut config = fs::read_to_string(sandbox.config.join("config")).unwrap();
+    config.push_str(&format!("protect = {}\n", org.join("vault").display()));
+    fs::write(sandbox.config.join("config"), config).unwrap();
+    fs::write(org.join("api/.env"), MARK).unwrap();
+    let remove_history = || {
+        let prefix = format!("playpen-history-pi-{org_name}-");
+        for volume in text(&podman(&["volume", "ls", "--format", "{{.Name}}"]).stdout).split_whitespace() {
+            if volume.starts_with(&prefix) {
+                podman(&["volume", "rm", "-f", volume]);
+            }
+        }
+    };
+
+    // Without --github: every repo is there, secrets hidden, git read-only.
+    let script = r#"
+echo "folders: $(ls /workspace | tr '\n' ' ')"
+cat /workspace/api/.env 2>/dev/null && echo "REACHED secret" || echo "blocked secret"
+cat /workspace/vault/plans.txt 2>/dev/null && echo "REACHED protected repo" || echo "blocked protected repo"
+mkdir /workspace/vault 2>/dev/null && echo "REACHED protected name" || echo "blocked protected name"
+cd /workspace/api && git commit -q --allow-empty -m no 2>/dev/null && echo "REACHED commit" || echo "blocked commit"
+"#;
+    let out = sandbox.pen(&["--org", &org_name], script);
+    let (stdout, stderr) = assert_all_blocked(&out);
+    assert!(stdout.contains("folders: api notes web"), "{stdout}");
+    assert!(
+        stderr.contains("playpen: repos: api, web") && stderr.contains("api/.env"),
+        "{stderr}"
+    );
+
+    // With it: git works in each repo, and nowhere else.
+    let (path, api, asked) = fake_github_app(&sandbox);
+    let script = r#"
+cd /workspace
+for repo in api web; do
+  cd /workspace/$repo
+  git commit -q --allow-empty -m "from the agent in $repo" && echo "commit $repo ok"
+  touch .git/hooks/pre-commit 2>/dev/null && echo "REACHED hook $repo" || echo "blocked hook $repo"
+  git config core.pager evil 2>/dev/null && echo "REACHED config $repo" || echo "blocked config $repo"
+done
+cd /workspace
+git init -q fresh 2>/dev/null && echo "REACHED git init" || echo "blocked git init"
+mkdir -p notes/.git 2>/dev/null && echo "REACHED planted git" || echo "blocked planted git"
+cat api/.env 2>/dev/null && echo "REACHED secret" || echo "blocked secret"
+"#;
+    let out = sandbox
+        .command(&["--org", &org_name, "--github"], script)
+        .env("PATH", path)
+        .env("PLAYPEN_GITHUB_API", format!("http://127.0.0.1:{api}"))
+        .output()
+        .unwrap();
+    remove_history();
+    let (stdout, stderr) = assert_all_blocked(&out);
+    assert!(
+        stdout.contains("commit api ok") && stdout.contains("commit web ok"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stderr.contains("2 repos of playpen-test"), "{stderr}");
+    for repo in ["api", "web"] {
+        assert_eq!(
+            git(repo, &["log", "-1", "--format=%s"]).trim(),
+            format!("from the agent in {repo}")
+        );
+        assert!(!org.join(repo).join(".git/hooks/pre-commit").exists());
+    }
+    assert!(!org.join("fresh/.git").exists() && !org.join("notes/.git").exists());
+    let asked = asked.lock().unwrap().join("\n");
+    assert!(
+        asked.contains("GET /repos/playpen-test/api/installation Bearer ey"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains(&format!("DELETE /installation/token Bearer {FAKE_TOKEN}")),
+        "{asked}"
+    );
 }
 
 #[test]

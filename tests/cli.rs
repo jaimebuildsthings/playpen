@@ -221,3 +221,39 @@ fn github_needs_a_repo_and_an_app() {
     let set = pen(&dir, &conf, &["config", "github.app", "Iv1.abc"]);
     assert!(set.status.success(), "{}", stderr(&set));
 }
+
+#[test]
+fn org_takes_a_folder_of_repos_and_nothing_else() {
+    let (repo, conf) = setup("org", "");
+    git_init(&repo);
+    let base = repo.parent().unwrap();
+    std::fs::write(conf.join("config"), format!("root = {}\n", base.display())).unwrap();
+    std::fs::create_dir_all(base.join("empty/plain")).unwrap();
+    std::fs::create_dir_all(base.join("mixed/open")).unwrap();
+    std::fs::create_dir_all(base.join("mixed/shut")).unwrap();
+    git_init(&base.join("mixed/shut"));
+    std::fs::write(
+        conf.join("config"),
+        format!(
+            "root = {}\nprotect = {}\n",
+            base.display(),
+            base.join("mixed/shut").display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(base.join("mixed/shut/sub")).unwrap();
+    let shut = base.join("mixed/shut/sub").display().to_string();
+    for (args, message) in [
+        (&["--org", "mixed"][..], "every repo in"),
+        (&["--org", &shut], "is, or is inside, a protected repo"),
+        (&["--org", "nope"], "is not an existing folder"),
+        (&["--org", "empty"], "no git repos directly inside"),
+        (&["--org", "repo"], "is itself a git repo"),
+        (&["--org", "/"], "is not a folder under"),
+        (&["scratch", "--org", "empty"], "don't go together"),
+    ] {
+        let out = pen(&repo, &conf, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
+    }
+}
