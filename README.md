@@ -64,12 +64,16 @@ anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude
 github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
+tools = librsvg2-bin, imagemagick            # extra system packages, in every image
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
 and run inside the same sandbox as the agent. Anything in them that needs
 the web, such as `pi-web-access` or the tools `pi-lens` downloads, works only
 with `--internet`.
+
+`tools` are Debian package names for the stock images. Changing the list
+rebuilds the image on the next run.
 
 playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;

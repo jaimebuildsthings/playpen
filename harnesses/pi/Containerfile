@@ -11,4 +11,11 @@ RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest
 # Pi packages from the `pi.packages` setting, such as npm:pi-subagents.
 ARG PACKAGES=""
 RUN for package in $PACKAGES; do pi install "$package" || exit 1; done
+# System packages from the `tools` setting.
+ARG TOOLS=""
+RUN if [ -n "$TOOLS" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends $TOOLS \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 WORKDIR /workspace

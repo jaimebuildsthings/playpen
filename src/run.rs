@@ -301,6 +301,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
 
     let packages = config::packages(conf, &harness_name)?;
+    let tools = config::tools(conf)?;
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
     if on_volume {
         eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
@@ -310,6 +311,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     }
     if !packages.is_empty() {
         eprintln!("playpen: packages: {}", packages.join(", "));
+    }
+    if !tools.is_empty() {
+        eprintln!("playpen: tools: {}", tools.join(", "));
     }
     print_hidden(&hidden, &notes);
     if !on_volume {
@@ -325,7 +329,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if !opts.shell {
         check_health(provider)?;
     }
-    let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages)?;
+    let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages, &tools)?;
     let key = if provider.cloud {
         Some(read_key(&provider_name, conf)?)
     } else {
@@ -449,6 +453,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             internet: opts.internet,
             github: github_repo.as_deref(),
             tasks: tasks::available(),
+            tools: &tools,
         };
         run_files.insert("instructions".to_string(), briefing::text(&facts));
     }

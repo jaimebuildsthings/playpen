@@ -109,7 +109,16 @@ pub(crate) fn change_config(key: &str, value: Option<&str>, providers: &Provider
 pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
     let file = config_file();
     for key in conf.keys() {
-        let known = ["root", "protect", "harness", "connection", "github.app", "github.key"].contains(&key.as_str())
+        let known = [
+            "root",
+            "protect",
+            "harness",
+            "connection",
+            "tools",
+            "github.app",
+            "github.key",
+        ]
+        .contains(&key.as_str())
             || key.split_once('.').is_some_and(|(owner, setting)| {
                 providers
                     .providers
@@ -124,6 +133,7 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
     for harness in harness_names() {
         packages(conf, &harness)?;
     }
+    tools(conf)?;
     let root = conf.get("root").map(String::as_str);
     let protect = conf.get("protect").map(String::as_str).unwrap_or("");
     for folder in root
@@ -178,6 +188,31 @@ pub(crate) fn packages(conf: &Conf, harness: &str) -> Res<Vec<String>> {
         let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || "@:/._-".contains(c));
         if !plain || name.starts_with('-') {
             return Err(fail!("{harness}.packages: `{name}` is not a package name."));
+        }
+    }
+    Ok(names)
+}
+
+/// The extra system packages the user wants in every harness image, from
+/// the `tools` setting: a comma-separated list.
+pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
+    let Some(list) = conf.get("tools") else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    for name in &names {
+        // They are passed to the image build as one space-separated value,
+        // and from there to the package installer's command line.
+        let plain = name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
+        if !plain || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            return Err(fail!("tools: `{name}` is not a package name."));
         }
     }
     Ok(names)

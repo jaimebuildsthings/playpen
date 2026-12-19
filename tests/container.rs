@@ -938,6 +938,25 @@ echo done
 }
 
 #[test]
+fn configured_tools_are_built_into_the_image() {
+    let sandbox = Sandbox::new();
+    let config = format!("root = {}\ntools = sl\n", sandbox.base.display());
+    fs::write(sandbox.config.join("config"), config).unwrap();
+    let script = r#"
+dpkg -s sl >/dev/null 2>&1 || echo "MISSING tool"
+grep -q "these packages are installed: sl" /root/.pi/agent/AGENTS.md || echo "MISSING briefing"
+echo done
+"#;
+    let out = sandbox.pen(&[], script);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("done") && !stdout.contains("MISSING"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stderr.contains("playpen: tools: sl"), "{stderr}");
+}
+
+#[test]
 fn missing_machine_is_reported_clearly() {
     let sandbox = Sandbox::new();
     let config = format!("root = {}\nconnection = no-such-machine\n", sandbox.base.display());
