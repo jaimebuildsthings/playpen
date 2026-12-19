@@ -3,7 +3,9 @@
 # Settings are explained in ../README.md.
 
 # Start command inside the container. Arguments after `--` are appended.
-command = ["pi"]
+# The model is named here as well as in settings.json, so that a continued
+# chat uses the model of this run and not the one it was last on.
+command = ["pi", "--provider", "{{provider}}", "--model", "{{model}}"]
 
 # Where the harness stores chat history. playpen mounts a per-repo folder here.
 history = "/root/.pi/agent/sessions"

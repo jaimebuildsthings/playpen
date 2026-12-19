@@ -37,7 +37,7 @@ pub(crate) fn model_vars(
 }
 
 /// Replace {{name}} placeholders in text.
-fn fill_text(text: &str, vars: &Vars) -> String {
+pub(crate) fn fill_text(text: &str, vars: &Vars) -> String {
     let mut text = text.to_string();
     for (key, value) in vars {
         let plain = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());

@@ -15,7 +15,7 @@ A harness folder holds:
 ## harness.toml
 
 ```toml
-command = ["pi"]                      # start command; args after -- are appended
+command = ["pi"]                      # start command, placeholders allowed; args after -- are appended
 history = "/root/.pi/agent/sessions"  # where the agent stores chats (kept per repo)
 
 [env]                                 # optional extra environment

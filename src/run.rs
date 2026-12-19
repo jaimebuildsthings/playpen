@@ -17,7 +17,7 @@ use crate::repo::{
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
-use crate::template::{model_vars, render};
+use crate::template::{fill_text, model_vars, render};
 use crate::{hex, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
 use std::collections::BTreeMap;
 use std::fs;
@@ -390,7 +390,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if opts.shell {
         cmd.arg("bash");
     } else {
-        cmd.args(&harness.command);
+        for arg in &harness.command {
+            let arg = fill_text(arg, &vars);
+            if arg.contains("{{") {
+                return Err(fail!("Harness {harness_name}: unknown placeholder in `command`: {arg}"));
+            }
+            cmd.arg(arg);
+        }
     }
     cmd.args(&opts.passthrough);
 
