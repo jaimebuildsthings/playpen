@@ -9,6 +9,8 @@ pub(crate) struct Facts<'a> {
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
     pub(crate) tasks: bool,
+    /// Extra system packages in the image, from the `tools` setting.
+    pub(crate) tools: &'a [String],
 }
 
 pub(crate) fn text(facts: &Facts) -> String {
@@ -56,6 +58,12 @@ pub(crate) fn text(facts: &Facts) -> String {
             .to_string(),
         (None, None) => String::new(),
     };
+    if !facts.tools.is_empty() {
+        out += &format!(
+            "- **Tools:** besides the usual ones, these packages are installed: {}.\n",
+            facts.tools.join(", ")
+        );
+    }
     if facts.tasks {
         out += "\n## Working with other agents\n\n\
                 `pen-task NAME [PROMPT]` opens another agent like you in a pane beside this one,\n\
@@ -101,6 +109,7 @@ mod tests {
             internet: false,
             github: None,
             tasks: false,
+            tools: &[],
         });
         assert!(plain.contains("repo `site`") && plain.contains("no internet") && plain.contains("read-only"));
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
@@ -109,14 +118,17 @@ mod tests {
             internet: false,
             github: Some("me/site"),
             tasks: true,
+            tools: &["jq".to_string()],
         });
         assert!(full.contains("only `github.com`") && full.contains("(me/site)") && full.contains("pen-task"));
         assert!(!full.contains("read-only"));
+        assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
         let scratch = text(&Facts {
             repo: None,
             internet: true,
             github: None,
             tasks: false,
+            tools: &[],
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
     }

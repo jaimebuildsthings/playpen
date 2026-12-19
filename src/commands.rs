@@ -17,7 +17,7 @@ pub(crate) fn cmd_build(args: &[String], conf: &Conf) -> Res<i32> {
     check_machine(&conn)?;
     let default = [config::default_harness(conf)];
     for name in if args.is_empty() { &default[..] } else { args } {
-        ensure_images(&conn, name, true, &config::packages(conf, name)?)?;
+        ensure_images(&conn, name, true, &config::packages(conf, name)?, &config::tools(conf)?)?;
     }
     eprintln!("playpen: images rebuilt");
     Ok(0)

@@ -35,12 +35,16 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A tag that changes whenever the image's source files change.
-fn image_tag(name: &str, context: &Path, packages: &[String]) -> String {
+fn image_tag(name: &str, context: &Path, packages: &[String], tools: &[String]) -> String {
     let mut files = Vec::new();
     files_under(context, &mut files);
     let mut digest = Sha256::new();
     if !packages.is_empty() {
         digest.update(packages.join(" "));
+        digest.update([0]);
+    }
+    if !tools.is_empty() {
+        digest.update(format!("TOOLS={}", tools.join(" ")));
         digest.update([0]);
     }
     for file in files {
@@ -56,9 +60,17 @@ fn image_tag(name: &str, context: &Path, packages: &[String]) -> String {
 }
 
 /// Build the image if it is missing (or if forced). Return its tag.
-/// `packages` are handed to the build as the `PACKAGES` argument.
-fn ensure_image(conn: &str, name: &str, context: &Path, force: bool, packages: &[String]) -> Res<String> {
-    let tag = image_tag(name, context, packages);
+/// `packages` and `tools` are handed to the build as the `PACKAGES` and
+/// `TOOLS` arguments.
+fn ensure_image(
+    conn: &str,
+    name: &str,
+    context: &Path,
+    force: bool,
+    packages: &[String],
+    tools: &[String],
+) -> Res<String> {
+    let tag = image_tag(name, context, packages, tools);
     if !force && quiet(podman(conn).args(["image", "exists", &tag])) {
         return Ok(tag);
     }
@@ -70,6 +82,9 @@ fn ensure_image(conn: &str, name: &str, context: &Path, force: bool, packages: &
     }
     if !packages.is_empty() {
         cmd.args(["--build-arg", &format!("PACKAGES={}", packages.join(" "))]);
+    }
+    if !tools.is_empty() {
+        cmd.args(["--build-arg", &format!("TOOLS={}", tools.join(" "))]);
     }
     let built = cmd
         .args(["-t", &tag, "-t", &format!("localhost/playpen-{name}:latest"), "-f"])
@@ -88,9 +103,22 @@ fn ensure_image(conn: &str, name: &str, context: &Path, force: bool, packages: &
 }
 
 /// The gateway, file-fence and harness images.
-pub(crate) fn ensure_images(conn: &str, harness: &str, force: bool, packages: &[String]) -> Res<Images> {
-    let gateway = ensure_image(conn, "gateway", &Path::new(SELF_ROOT).join("gateway"), force, &[])?;
-    let fence = ensure_image(conn, "file-fence", &Path::new(SELF_ROOT).join("file-fence"), force, &[])?;
-    let agent = ensure_image(conn, harness, &harness_dir(harness), force, packages)?;
+pub(crate) fn ensure_images(
+    conn: &str,
+    harness: &str,
+    force: bool,
+    packages: &[String],
+    tools: &[String],
+) -> Res<Images> {
+    let gateway = ensure_image(conn, "gateway", &Path::new(SELF_ROOT).join("gateway"), force, &[], &[])?;
+    let fence = ensure_image(
+        conn,
+        "file-fence",
+        &Path::new(SELF_ROOT).join("file-fence"),
+        force,
+        &[],
+        &[],
+    )?;
+    let agent = ensure_image(conn, harness, &harness_dir(harness), force, packages, tools)?;
     Ok(Images { gateway, fence, agent })
 }

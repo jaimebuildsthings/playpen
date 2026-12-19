@@ -11,4 +11,11 @@ RUN apt-get update \
 RUN npm install -g @anthropic-ai/claude-code@latest && claude --version
 # Unused: this harness has no add-on packages.
 ARG PACKAGES=""
+# System packages from the `tools` setting.
+ARG TOOLS=""
+RUN if [ -n "$TOOLS" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends $TOOLS \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 WORKDIR /workspace
