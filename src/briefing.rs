@@ -6,12 +6,16 @@ pub(crate) struct Facts<'a> {
     /// The repo's folder name (or the folder holding the repos); none on a
     /// scratch run.
     pub(crate) repo: Option<&'a str>,
-    /// On an --org run: the repos, each a folder in `/workspace`.
+    /// On an --org run: the repos, each a folder in `folder`.
     pub(crate) repos: &'a [String],
+    /// Where the repo or scratch space is in the container.
+    pub(crate) folder: &'a str,
     pub(crate) internet: bool,
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
     pub(crate) tasks: bool,
+    /// Extra system packages in the image, from the `tools` setting.
+    pub(crate) tools: &'a [String],
 }
 
 pub(crate) fn text(facts: &Facts) -> String {
@@ -22,16 +26,18 @@ pub(crate) fn text(facts: &Facts) -> String {
          you, say so and carry on with what can be done.\n\n",
     );
     out += &match facts.repo {
-        Some(folder) if !facts.repos.is_empty() => format!(
-            "- **Files:** `/workspace` is the user's folder `{folder}`, live, holding these git\n  \
+        Some(name) if !facts.repos.is_empty() => format!(
+            "- **Files:** `{at}` is the user's folder `{name}`, live, holding these git\n  \
              repos, each in a folder of its own: {}. Run git and `gh` inside a repo's\n  \
              folder. New repos cannot be made here: `git init` and `git clone` fail.\n  \
-             Everything outside `/workspace` is thrown away when the session ends.\n",
-            facts.repos.join(", ")
+             Everything outside `{at}` is thrown away when the session ends.\n",
+            facts.repos.join(", "),
+            at = facts.folder
         ),
         Some(repo) => format!(
-            "- **Files:** `/workspace` is the user's repo `{repo}`, live. Everything else here\n  \
-             is thrown away when the session ends, so keep work in `/workspace`.\n"
+            "- **Files:** `{folder}` is the user's repo `{repo}`, live. Everything else here\n  \
+             is thrown away when the session ends, so keep work in `{folder}`.\n",
+            folder = facts.folder
         ),
         None => "- **Files:** `/workspace` is a scratch space, not a git repo. Unless the user said\n  \
                  it is kept, it is thrown away when the session ends.\n"
@@ -66,6 +72,12 @@ pub(crate) fn text(facts: &Facts) -> String {
             .to_string(),
         (None, None) => String::new(),
     };
+    if !facts.tools.is_empty() {
+        out += &format!(
+            "- **Tools:** besides the usual ones, these packages are installed: {}.\n",
+            facts.tools.join(", ")
+        );
+    }
     if facts.tasks {
         out += "\n## Working with other agents\n\n\
                 `pen-task NAME [PROMPT]` opens another agent like you in a pane beside this one,\n\
@@ -109,37 +121,54 @@ mod tests {
         let plain = text(&Facts {
             repo: Some("site"),
             repos: &[],
+            folder: "/workspace/site",
             internet: false,
             github: None,
             tasks: false,
+            tools: &[],
         });
-        assert!(plain.contains("repo `site`") && plain.contains("no internet") && plain.contains("read-only"));
+        assert!(
+            plain.contains("`/workspace/site` is the user's repo `site`")
+                && plain.contains("no internet")
+                && plain.contains("read-only")
+        );
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
         let full = text(&Facts {
             repo: Some("site"),
             repos: &[],
+            folder: "/workspace/site",
             internet: false,
             github: Some("me/site"),
             tasks: true,
+            tools: &["jq".to_string()],
         });
         assert!(full.contains("only `github.com`") && full.contains("(me/site)") && full.contains("pen-task"));
         assert!(!full.contains("read-only"));
+        assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
         let scratch = text(&Facts {
             repo: None,
             repos: &[],
+            folder: "/workspace",
             internet: true,
             github: None,
             tasks: false,
+            tools: &[],
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
         let repos = ["api".to_string(), "web".to_string()];
         let org = text(&Facts {
             repo: Some("acme"),
             repos: &repos,
+            folder: "/workspace/acme",
             internet: false,
             github: Some("2 repos of acme"),
             tasks: false,
+            tools: &[],
         });
-        assert!(org.contains("folder `acme`") && org.contains("api, web") && org.contains("(2 repos of acme)"));
+        assert!(
+            org.contains("`/workspace/acme` is the user's folder `acme`")
+                && org.contains("api, web")
+                && org.contains("(2 repos of acme)")
+        );
     }
 }

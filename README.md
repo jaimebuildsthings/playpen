@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="96" alt="playpen icon: a small bot peeking over a wall">
+
 # playpen
 
 `pen` runs a coding agent in a locked-down container on the current git repo.
@@ -65,12 +67,16 @@ anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude
 github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
+tools = librsvg2-bin, imagemagick            # extra system packages, in every image
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
 and run inside the same sandbox as the agent. Anything in them that needs
 the web, such as `pi-web-access` or the tools `pi-lens` downloads, works only
 with `--internet`.
+
+`tools` are Debian package names for the stock images. Changing the list
+rebuilds the image on the next run.
 
 playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
@@ -104,8 +110,8 @@ name and email, unsigned.
 ## Several repos
 
 `pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
-repo a folder in `/workspace`. FOLDER is a name under `root`, or a path. A
-protected repo inside it is kept out: hidden like a secret, and listed at
+repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
+path. A protected repo inside it is kept out: hidden like a secret, and listed at
 launch. Every repo's hide patterns apply
 to the whole folder. With `--github` the one token covers the repos found
 there, which must share one GitHub owner; one without a GitHub `origin` is

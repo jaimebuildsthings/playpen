@@ -148,11 +148,23 @@ impl Sandbox {
         sandbox
     }
 
+    /// Where the repo is inside the container: under its own name.
+    fn inside(&self) -> String {
+        format!("/workspace/{}", self.repo.file_name().unwrap().to_str().unwrap())
+    }
+
+    /// `pen --shell` running `script`, in which `/workspace` stands for the
+    /// folder in the container of the repo, or of the `--org` folder named.
     fn command(&self, args: &[&str], script: &str) -> Command {
         let mut cmd = Command::new(PEN);
+        let mounted = match args.iter().position(|arg| *arg == "--org") {
+            Some(at) => format!("/workspace/{}", args[at + 1]),
+            None => self.inside(),
+        };
+        let script = format!("{PROBE}{script}").replace("/workspace", &mounted);
         cmd.arg("--shell")
             .args(args)
-            .args(["--", "-c", &format!("{PROBE}{script}")])
+            .args(["--", "-c", &script])
             .current_dir(&self.repo)
             .env("PLAYPEN_CONFIG_DIR", &self.config)
             .env("PLAYPEN_DATA_DIR", &self.data)
@@ -719,7 +731,10 @@ pen-task --close sleeper; echo "close-again exit=$?"
         assert!(stdout.contains(&format!("{set}:\t0000000000000000")), "{seen}");
     }
     assert!(stdout.contains("name=demo"), "{seen}");
-    assert!(stdout.contains("/workspace\n") && !stdout.contains(MARK), "{seen}");
+    assert!(
+        stdout.contains(&format!("{}\n", sandbox.inside())) && !stdout.contains(MARK),
+        "{seen}"
+    );
     assert!(
         stdout.contains("bad-name exit=1") && stdout.contains("no-name exit=1"),
         "{seen}"
@@ -845,7 +860,10 @@ echo done
     assert!(out.status.success(), "{stderr}");
     assert!(stdout.contains("done"), "{stdout}\n{stderr}");
     assert!(!stdout.contains("LEAK"), "{stdout}");
-    assert!(stdout.contains("pwd-was /workspace/sub/deep"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("pwd-was {}/sub/deep", sandbox.inside())),
+        "{stdout}"
+    );
     assert!(stdout.contains("example VISIBLE-EXAMPLE"), "{stdout}");
     assert!(stdout.contains("readme VISIBLE-README"), "{stdout}");
     // The launch message lists what was hidden.
@@ -1053,6 +1071,25 @@ echo done
         "{stdout}\n{stderr}"
     );
     assert!(stderr.contains("playpen: packages: npm:pi-subagents"), "{stderr}");
+}
+
+#[test]
+fn configured_tools_are_built_into_the_image() {
+    let sandbox = Sandbox::new();
+    let config = format!("root = {}\ntools = sl\n", sandbox.base.display());
+    fs::write(sandbox.config.join("config"), config).unwrap();
+    let script = r#"
+dpkg -s sl >/dev/null 2>&1 || echo "MISSING tool"
+grep -q "these packages are installed: sl" /root/.pi/agent/AGENTS.md || echo "MISSING briefing"
+echo done
+"#;
+    let out = sandbox.pen(&[], script);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("done") && !stdout.contains("MISSING"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(stderr.contains("playpen: tools: sl"), "{stderr}");
 }
 
 #[test]

@@ -105,6 +105,8 @@ fn unclear_config_is_an_error() {
             "is not a package name",
         ),
         ("noharness", "nope.packages = npm:x\n", "unknown setting"),
+        ("tool", "tools = jq, --allow-unauthenticated\n", "is not a package name"),
+        ("toolshell", "tools = jq;id\n", "is not a package name"),
     ] {
         let (dir, conf) = setup(name, config);
         git_init(&dir);

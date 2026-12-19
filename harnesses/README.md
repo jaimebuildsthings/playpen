@@ -7,7 +7,9 @@ A harness folder holds:
 
 - `Containerfile`: the image, with the agent and common tools. To support
   add-on packages, install each name in the `PACKAGES` build argument
-  (space-separated, from the `<name>.packages` setting). `pen --shell`
+  (space-separated, from the `<name>.packages` setting). Install the
+  system packages named in the `TOOLS` build argument (space-separated,
+  from the `tools` setting) too. `pen --shell`
   needs `bash` in it. Any `ENTRYPOINT` is ignored.
 - `harness.toml`: how to start the agent (below).
 - One template per config file the agent needs.
