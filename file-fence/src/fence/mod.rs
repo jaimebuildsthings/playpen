@@ -40,6 +40,9 @@ use tables::{Handle, Stamp, Tables};
 
 pub(crate) struct Fence {
     root: OwnedFd,
+    /// The sandbox's own storage, for the folders the policy swaps: a path
+    /// in one of them is the same path below this folder.
+    swap: Option<OwnedFd>,
     policy: Policy,
     /// Files and folders hidden when the run started, by device and inode,
     /// so that no other name for them works either.
@@ -112,6 +115,9 @@ struct Object {
 struct Place {
     folder: OwnedFd,
     folder_rel: String,
+    /// What the folder's listing is remembered under: the repo and the
+    /// swap storage both have a folder for one path.
+    key: String,
     name: String,
     c_name: CString,
     rel: String,
@@ -133,7 +139,14 @@ impl Fence {
     /// `root`: the real repo. `hidden`: paths hidden when the run started.
     /// `shown`: files to show by exception, each with the SHA-256 of what it
     /// must hold. One that holds something else by now stays hidden.
-    pub(crate) fn new(root: OwnedFd, policy: Policy, hidden: &[String], shown: &[(String, String)]) -> Fence {
+    /// `swap`: where the folders the policy swaps are kept.
+    pub(crate) fn new(
+        root: OwnedFd,
+        swap: Option<OwnedFd>,
+        policy: Policy,
+        hidden: &[String],
+        shown: &[(String, String)],
+    ) -> Fence {
         let mut shown_files: HashMap<String, FileStamp> = HashMap::new();
         let mut shown_dirs: HashMap<String, (u64, u64)> = HashMap::new();
         for (rel, sha256) in shown {
@@ -182,6 +195,7 @@ impl Fence {
         }
         Fence {
             root,
+            swap,
             policy,
             hidden_ids,
             shown_files,
@@ -189,6 +203,22 @@ impl Fence {
             guarded: Mutex::new(HashMap::new()),
             tables: Mutex::new(Tables::new()),
         }
+    }
+
+    /// The swap storage, if this path is served from it.
+    fn swap_for(&self, rel: &str) -> Option<&OwnedFd> {
+        self.swap.as_ref().filter(|_| self.policy.swap_at(rel).is_some())
+    }
+
+    /// The real folder a path is found below: the repo or the swap storage.
+    fn base(&self, rel: &str) -> std::os::fd::RawFd {
+        self.swap_for(rel).unwrap_or(&self.root).as_raw_fd()
+    }
+
+    /// The same folder in the swap storage, if both exist there. For a repo
+    /// folder: where its swapped folders are.
+    fn beside(&self, folder_rel: &str) -> Option<OwnedFd> {
+        open_folder(self.swap.as_ref()?.as_raw_fd(), folder_rel).ok()
     }
 
     /// The tables, locked. Never call this while a guard from it is alive.
@@ -266,7 +296,7 @@ impl Fence {
             open_folder(self.root.as_raw_fd(), "")?
         } else {
             let (folder, name) = split(&rel);
-            let folder = open_folder(self.root.as_raw_fd(), folder)?;
+            let folder = open_folder(self.base(&rel), folder)?;
             open_exact(folder.as_raw_fd(), &cstring(name)?)?
         };
         let stat = stat_at(fd.as_raw_fd(), c"")?;
@@ -278,12 +308,35 @@ impl Fence {
 
     /// A name in a folder. `missing` is the error for a name that can't exist here.
     fn place(&self, parent: INodeNo, name: &OsStr, missing: Errno) -> Res<Place> {
+        self.place_in(parent, name, missing, false)
+    }
+
+    /// A name in a folder, for something new. A swapped folder may be new
+    /// anywhere in the repo, so the way to it is made in the swap storage.
+    fn new_place(&self, parent: INodeNo, name: &OsStr) -> Res<Place> {
+        self.place_in(parent, name, Errno::EACCES, true)
+    }
+
+    fn place_in(&self, parent: INodeNo, name: &OsStr, missing: Errno, make_way: bool) -> Res<Place> {
         let name = name.to_str().filter(|name| valid_name(name)).ok_or(missing)?;
         let folder_rel = self.tables().rel_of(parent.0)?;
-        let folder = open_folder(self.root.as_raw_fd(), &folder_rel)?;
+        let rel = join(&folder_rel, name);
+        let (folder, key) = match self.swap_for(&rel) {
+            None => (open_folder(self.root.as_raw_fd(), &folder_rel)?, folder_rel.clone()),
+            Some(swap) => {
+                // Only for a repo folder that is there and visible, and only
+                // the part outside any swapped folder: the rest must exist.
+                if make_way && self.policy.swap_at(&folder_rel).is_none() && !self.policy.is_hidden(&rel, true) {
+                    open_folder(self.root.as_raw_fd(), &folder_rel)?;
+                    sys::make_folders(swap, &folder_rel)?;
+                }
+                (open_folder(swap.as_raw_fd(), &folder_rel)?, format!("\0{folder_rel}"))
+            }
+        };
         Ok(Place {
             folder,
-            rel: join(&folder_rel, name),
+            rel,
+            key,
             folder_rel,
             name: name.to_string(),
             c_name: cstring(name)?,
@@ -294,7 +347,7 @@ impl Fence {
     /// asked about the name: asking about another spelling of a real name
     /// would make the VM remember that spelling as a second name for the file.
     fn exact(&self, place: &Place) -> Res<libc::stat> {
-        if !self.names(&place.folder_rel, &place.folder)?.contains(&place.name) {
+        if !self.names(&place.key, &place.folder)?.contains(&place.name) {
             return Err(Errno::ENOENT);
         }
         let stat = stat_at(place.folder.as_raw_fd(), &place.c_name)?;

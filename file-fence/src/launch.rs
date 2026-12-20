@@ -16,6 +16,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 const RAW: &str = "/playpen-raw";
+/// Where the sandbox's own storage for swapped folders arrives.
+const SWAP: &str = "/playpen-swap";
 /// Where the fence is mounted unless the config names a folder inside it.
 const WORKSPACE: &str = "/workspace";
 
@@ -33,6 +35,10 @@ struct Config {
     /// them committed and unchanged.
     #[serde(default)]
     shown: Vec<ShownFile>,
+    /// Folder names to serve from the sandbox's own storage, mounted at
+    /// `/playpen-swap`, instead of from the repo: `node_modules`.
+    #[serde(default)]
+    swap: Vec<String>,
     /// Folder to start in, relative to the repo root.
     #[serde(default)]
     cwd: String,
@@ -155,18 +161,27 @@ pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     let shown_paths: Vec<String> = config.shown.iter().map(|file| file.path.clone()).collect();
     let policy = Policy::new(&config.patterns, &config.hidden)?
         .with_shown(&shown_paths)
+        .with_swapped(&config.swap)
         .with_git_work(config.git_work)
         .with_git_roots(&config.git_roots);
     // Nothing else runs in this process yet, so changing its environment is safe.
     std::env::set_var("PATH", path_with_tools());
 
-    let root = open_repo()?;
+    let root = open_raw(RAW)?;
+    let swap = if config.swap.is_empty() {
+        None
+    } else {
+        Some(open_raw(SWAP)?)
+    };
     let device = mount_fence(&config.mount)?;
-    remove_raw_mount()?;
+    remove_raw_mount(RAW)?;
+    if swap.is_some() {
+        remove_raw_mount(SWAP)?;
+    }
     protect_process()?;
 
     let shown: Vec<(String, String)> = config.shown.into_iter().map(|file| (file.path, file.sha256)).collect();
-    let fence = Fence::new(root, policy, &config.hidden, &shown);
+    let fence = Fence::new(root, swap, policy, &config.hidden, &shown);
     let mut session_config = fuser::Config::default();
     session_config.acl = fuser::SessionACL::All;
     session_config.n_threads = Some(4);
@@ -185,13 +200,14 @@ pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     Err(format!("the fence stopped: {ended:?}"))
 }
 
-/// A handle on the real repo, taken while it is still mounted.
-fn open_repo() -> Result<OwnedFd, String> {
-    let raw = c(RAW);
+/// A handle on the real repo, or on the swap storage, taken while it is
+/// still mounted.
+fn open_raw(at: &str) -> Result<OwnedFd, String> {
+    let raw = c(at);
     // SAFETY: `raw` is NUL-terminated and outlives the call.
     let root = unsafe { libc::open(raw.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if root < 0 {
-        return Err(os_error("cannot open the repo"));
+        return Err(os_error(&format!("cannot open {at}")));
     }
     // SAFETY: `root` was just opened and nothing else owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(root) })
@@ -232,19 +248,19 @@ fn mount_fence(at: &str) -> Result<OwnedFd, String> {
     Ok(device)
 }
 
-/// Take the raw repo out of the container's view. This process keeps its
+/// Take a raw mount out of the container's view. This process keeps its
 /// handle on it; nothing else can get one.
-fn remove_raw_mount() -> Result<(), String> {
-    let raw = c(RAW);
+fn remove_raw_mount(at: &str) -> Result<(), String> {
+    let raw = c(at);
     // SAFETY: `raw` is NUL-terminated and outlives the call.
     if unsafe { libc::umount2(raw.as_ptr(), libc::MNT_DETACH) } < 0 {
-        return Err(os_error("cannot remove the raw repo mount"));
+        return Err(os_error(&format!("cannot remove the mount at {at}")));
     }
-    if std::fs::read_dir(RAW)
+    if std::fs::read_dir(at)
         .map(|mut entries| entries.next().is_some())
         .unwrap_or(false)
     {
-        return Err("the raw repo is still visible".to_string());
+        return Err(format!("{at} is still visible"));
     }
     Ok(())
 }

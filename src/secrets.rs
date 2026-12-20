@@ -75,6 +75,10 @@ impl Scan<'_> {
                     continue;
                 }
             };
+            if info.is_dir() && SWAPPED.contains(&name.as_str()) {
+                // Never given to the agent: it gets the sandbox's own instead.
+                continue;
+            }
             if info.file_type().is_symlink() {
                 // Also inside a hidden folder: the target may be outside it.
                 self.symlink(&entry.path(), &rel, &name);
@@ -144,6 +148,10 @@ impl Scan<'_> {
 /// hard links to a hidden file are included.
 /// notes: matching symlinks that need no cover because their target is not
 /// in the repo, so it is not mounted at all.
+/// Folder names the agent never gets from the repo, at any depth: the fence
+/// serves the sandbox's own Linux copy in their place.
+pub const SWAPPED: [&str; 1] = ["node_modules"];
+
 pub fn scan(root: &Path, rules: &[Rule]) -> Result<(Vec<Hidden>, Vec<String>), Vec<String>> {
     let root = fs::canonicalize(root).map_err(|e| vec![format!("cannot open the repo ({e})")])?;
     let mut scan = Scan {
@@ -335,6 +343,23 @@ mod tests {
                 "x/secrets/"
             ]
         );
+    }
+
+    #[test]
+    fn swapped_folders_are_not_looked_into() {
+        let repo = Repo::new();
+        for rel in [
+            "node_modules/pkg/test/server.pem",
+            "web/node_modules/pkg/.env",
+            "web/.env",
+        ] {
+            repo.make(rel);
+        }
+        repo.make("store/prod-values");
+        symlink("../../store/prod-values", repo.root().join("node_modules/pkg/.env")).unwrap();
+        // A file named like one is looked at as any other.
+        repo.make("docs/node_modules");
+        assert_eq!(repo.scan().unwrap().0, ["web/.env"]);
     }
 
     #[test]

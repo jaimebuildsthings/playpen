@@ -16,6 +16,9 @@ pub struct Policy {
     shown: HashSet<String>,
     /// The folders that lead to those files, in lower case.
     shown_dirs: HashSet<String>,
+    /// Folder names served from the sandbox's own storage instead of the
+    /// repo, at any depth: what is in them never comes from the Mac.
+    swapped: Vec<String>,
     /// True when the agent may work with git: see `locked`.
     git_work: bool,
     /// The repos whose own `.git` that applies to, as folders relative to
@@ -43,6 +46,7 @@ impl Policy {
             holders,
             shown: HashSet::new(),
             shown_dirs: HashSet::new(),
+            swapped: Vec::new(),
             git_work: false,
             git_roots: vec![String::new()],
         })
@@ -65,6 +69,26 @@ impl Policy {
             self.shown.insert(path);
         }
         self
+    }
+
+    /// Serve folders with these names from the sandbox's own storage.
+    pub fn with_swapped(mut self, names: &[String]) -> Policy {
+        self.swapped = names.to_vec();
+        self
+    }
+
+    /// If the path is a swapped folder or inside one: where in `rel` the
+    /// first such folder's name starts. Names match exactly: on the Mac
+    /// another spelling is another folder name, served from the repo.
+    pub fn swap_at(&self, rel: &str) -> Option<usize> {
+        let mut start = 0;
+        for part in rel.split('/') {
+            if self.swapped.iter().any(|name| name == part) {
+                return Some(start);
+            }
+            start += part.len() + 1;
+        }
+        None
     }
 
     /// Let the agent change the repo's own `.git`, except what git would run.
@@ -136,6 +160,12 @@ impl Policy {
         if rel.is_empty() {
             return false;
         }
+        if let Some(start) = self.swap_at(rel) {
+            // The sandbox's own files: no name is secret there, since none
+            // came from the Mac. Only the folder it sits in can hide it.
+            let outside = rel[..start].trim_end_matches('/');
+            return !outside.is_empty() && self.is_hidden(outside, true);
+        }
         let lower = rel.to_lowercase();
         if (is_dir && self.shown_dirs.contains(&lower)) || (!is_dir && self.shown.contains(&lower)) {
             return false;
@@ -153,6 +183,9 @@ impl Policy {
     /// only while it is the very file or folder checked at the start, and
     /// never lets the agent change it.
     pub fn shown_only(&self, rel: &str, is_dir: bool) -> bool {
+        if self.swap_at(rel).is_some() {
+            return false;
+        }
         let lower = rel.to_lowercase();
         if is_dir {
             self.shown_dirs.contains(&lower) && self.covered(rel, true)
@@ -379,6 +412,32 @@ mod tests {
         }
         assert!(!policy.shown_only("infra", true) && !policy.shown_only("store", true));
         assert!(!policy.shown_only("readme.md", false) && !policy.shown_only("infra/secrets/real.key", false));
+    }
+
+    #[test]
+    fn swapped_folders_hide_nothing_of_their_own() {
+        let policy = policy().with_swapped(&["node_modules".to_string()]);
+        assert_eq!(policy.swap_at("node_modules"), Some(0));
+        assert_eq!(policy.swap_at("web/node_modules/a/node_modules/b"), Some(4));
+        for rel in ["", "web", "web/node_modules2", "Node_Modules/x", "web/xnode_modules"] {
+            assert_eq!(policy.swap_at(rel), None, "{rel}");
+        }
+        // Packages ship files with secret-looking names; they are not the user's.
+        for rel in [
+            "node_modules/pkg/test/server.pem",
+            "web/node_modules/pkg/.env",
+            "node_modules/a/secrets/x",
+        ] {
+            assert!(!policy.is_hidden(rel, false), "{rel}");
+        }
+        assert!(!policy.is_hidden("node_modules", true) && !policy.is_hidden("node_modules/pkg/secrets", true));
+        // Inside a hidden folder it stays hidden, and other names are judged as ever.
+        assert!(policy.is_hidden("secrets/node_modules/pkg/index.js", false));
+        assert!(policy.is_hidden("private/node_modules", true));
+        assert!(policy.is_hidden("Node_Modules/pkg/server.pem", false));
+        assert!(policy.is_hidden("web/.env", false));
+        // A `.git` in there is as shut as anywhere.
+        assert!(policy.locked("node_modules/pkg/.git/config"));
     }
 
     #[test]

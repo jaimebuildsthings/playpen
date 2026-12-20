@@ -10,7 +10,8 @@ use crate::harness::{harness_names, load_harness};
 use crate::images::ensure_images;
 use crate::paths::{data_dir, expand, real};
 use crate::podman::{
-    check_machine, collect_garbage, fill_run_volume, history_volume, mount, network_range, podman, quiet, volume_mount,
+    check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
+    volume_mount,
 };
 use crate::providers::{check_health, read_key, Providers};
 use crate::repo::{
@@ -378,6 +379,12 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if !tools.is_empty() {
         eprintln!("playpen: tools: {}", tools.join(", "));
     }
+    if !opts.scratch {
+        eprintln!(
+            "playpen: node_modules: the sandbox's own, kept in the volume {}",
+            deps_volume(&root)
+        );
+    }
     print_hidden(&hidden, &notes);
     print_shown(&shown, 8);
     if !on_volume {
@@ -533,6 +540,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
         "shown": shown.iter().map(|file| serde_json::json!({"path": file.rel, "sha256": file.sha256})).collect::<Vec<_>>(),
         "mount": folder,
+        "swap": if opts.scratch { &[][..] } else { &secrets::SWAPPED[..] },
         "cwd": start_in,
         "git_work": opts.github,
         "git_roots": org_repos,
@@ -577,6 +585,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         ])
         .args(["--mount", &workspace_mount])
         .args(["--entrypoint", "/playpen/file-fence"]);
+    if !opts.scratch {
+        // The repo's Linux node_modules, kept between runs: see the fence's `swap`.
+        cmd.args([
+            "--mount",
+            &volume_mount(&deps_volume(&root), None, "/playpen-swap", false),
+        ]);
+    }
     let history = if on_volume {
         format!("{run_name}-history")
     } else {

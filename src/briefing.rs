@@ -51,6 +51,15 @@ pub(crate) fn text(facts: &Facts) -> String {
                 or commit such a deletion. Add files by name, not with `git add -A` or\n  \
                 `git commit -a`. One you can see cannot be changed.\n";
     }
+    if facts.repo.is_some() {
+        out += "- **Packages:** every `node_modules` folder here is the sandbox's own: built for\n  \
+                Linux, kept between sessions, and separate from the user's, which is never\n  \
+                used. Fill it with the repo's package manager (`npm ci`, `pnpm install`).\n";
+        if !facts.internet {
+            out += "  That needs the internet, which this session does not have: if packages are\n  \
+                    missing, tell the user to start a session with `--internet`.\n";
+        }
+    }
     out += match (facts.internet, facts.github.is_some()) {
         (true, _) => {
             "- **Network:** the public internet is reachable through a proxy (the proxy\n  \

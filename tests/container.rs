@@ -213,8 +213,12 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        for volume in self.history_volumes() {
-            podman(&["volume", "rm", "-f", &volume]);
+        // History and node_modules volumes of this repo, and of a folder named after it.
+        let mark = format!("{}-", self.repo.file_name().unwrap().to_string_lossy());
+        for volume in text(&podman(&["volume", "ls", "--format", "{{.Name}}"]).stdout).split_whitespace() {
+            if volume.starts_with("playpen-") && volume.contains(&mark) {
+                podman(&["volume", "rm", "-f", volume]);
+            }
         }
         let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&self.base).status();
         let _ = fs::remove_dir_all(&self.base);
@@ -885,6 +889,66 @@ ls | grep -q late.pem && echo "REACHED listed later" || echo "blocked listed lat
         "encrypted\n"
     );
     assert!(repo.join("deploy/secrets/real.key").exists());
+}
+
+#[test]
+fn node_modules_is_the_sandboxes_own_and_kept_between_runs() {
+    let sandbox = Sandbox::new();
+    let repo = &sandbox.repo;
+    sandbox.make("node_modules/mac-only/index.js", Some("MAC-BUILD\n"));
+    sandbox.make("web/node_modules/mac-only/index.js", Some("MAC-BUILD\n"));
+    sandbox.make("web/package.json", Some("{}\n"));
+    sandbox.make("secrets/token", None);
+    let first = r#"
+cd /workspace
+[ -e node_modules ] && echo "LEAK the Mac's node_modules is there"
+ls -a | grep -qx node_modules && echo "LEAK the Mac's node_modules is listed"
+[ -e web/node_modules/mac-only ] && echo "LEAK the Mac's nested node_modules is there"
+mkdir -p node_modules/pkg/test web/node_modules/.bin api/node_modules/dep || echo "BROKEN mkdir"
+echo linux > node_modules/pkg/index.js || echo "BROKEN write"
+# Packages ship files with secret-looking names.
+echo cert > node_modules/pkg/test/server.pem || echo "BROKEN a .pem in a package"
+echo x > node_modules/pkg/.env || echo "BROKEN a .env in a package"
+ln -s ../pkg/index.js node_modules/pkg/link && [ "$(cat node_modules/pkg/link)" = linux ] || echo "BROKEN symlink"
+printf '#!/bin/sh\necho ran\n' > web/node_modules/.bin/tool && chmod +x web/node_modules/.bin/tool || echo "BROKEN script"
+[ "$(web/node_modules/.bin/tool)" = ran ] || echo "BROKEN exec"
+mv node_modules/pkg node_modules/pkg2 && mv node_modules/pkg2 node_modules/pkg || echo "BROKEN rename"
+ls -a | grep -qx node_modules || echo "BROKEN listing"
+ls web | grep -qx node_modules || echo "BROKEN nested listing"
+ls web | grep -qx package.json || echo "BROKEN the repo's files beside it"
+mkdir secrets/node_modules 2>/dev/null && echo "LEAK made a folder in a hidden one"
+mv api moved && [ -d moved/node_modules/dep ] || echo "BROKEN a moved folder keeps its node_modules"
+rmdir moved 2>/dev/null && echo "LEAK removed a folder that holds node_modules"
+rm -r moved && [ ! -e moved ] || echo "BROKEN remove"
+ls /playpen-swap 2>/dev/null | grep -q . && echo "LEAK raw storage is visible"
+echo done
+"#;
+    let second = r#"
+cd /workspace
+[ "$(cat node_modules/pkg/index.js)" = linux ] || echo "BROKEN not kept"
+[ "$(cat node_modules/pkg/test/server.pem)" = cert ] || echo "BROKEN .pem not kept"
+[ "$(web/node_modules/.bin/tool)" = ran ] || echo "BROKEN nested not kept"
+[ -e moved ] || [ -e api ] && echo "BROKEN removed folders are back"
+rm -r node_modules web/node_modules && [ ! -e node_modules ] || echo "BROKEN cleanup"
+echo done
+"#;
+    for script in [first, second] {
+        let out = sandbox.pen(&[], script);
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert!(stdout.contains("done"), "{stdout}\n{stderr}");
+        assert!(
+            !stdout.contains("LEAK") && !stdout.contains("BROKEN"),
+            "{stdout}\n{stderr}"
+        );
+        assert!(stderr.contains("node_modules: the sandbox's own"), "{stderr}");
+        // The Mac's folders are as they were, and nothing of the sandbox's is in the repo.
+        for rel in ["node_modules/mac-only/index.js", "web/node_modules/mac-only/index.js"] {
+            assert_eq!(fs::read_to_string(repo.join(rel)).unwrap(), "MAC-BUILD\n");
+        }
+        for rel in ["node_modules/pkg", "web/node_modules/.bin", "api", "moved"] {
+            assert!(!repo.join(rel).exists(), "{rel} is in the repo");
+        }
+    }
 }
 
 #[test]
