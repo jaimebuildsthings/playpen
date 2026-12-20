@@ -18,6 +18,9 @@
 #                   that the harness can offer them all and a model not among
 #                   them is refused; a cloud provider is asked with its key and
 #                   offers only the model chosen (optional)
+#   warmup_url      where `pen` POSTs {"model": "<model>"}, from this Mac, to
+#                   have the server load the model while the run starts up, so
+#                   the first prompt doesn't wait for it (optional; local only)
 #   aliases         model names the harness takes that the list leaves out:
 #                   not checked (optional)
 #   context_window, input   model details for harness config (optional)
@@ -45,6 +48,9 @@ api = "openai-completions"
 thinking = "openai"
 default_model = "qwen3.8:27b"
 models_url = "http://127.0.0.1:11434/v1/models"
+# A generate request with no prompt only loads the model. It stays loaded for
+# the server's keep_alive (OLLAMA_KEEP_ALIVE, 5 minutes unless set).
+warmup_url = "http://127.0.0.1:11434/api/generate"
 context_window = 64000
 input = ["text", "image"]
 health = "127.0.0.1:11434"
@@ -63,6 +69,9 @@ base_path = "/v1"
 api = "openai-completions"
 thinking = "openai"
 models_url = "http://127.0.0.1:8080/v1/models"
+# Router mode (started without a model) only. Started with one, it is loaded
+# already and the server refuses this, which is no matter.
+warmup_url = "http://127.0.0.1:8080/models/load"
 # Keep at or below llama-server's `-c`.
 context_window = 32768
 input = ["text", "image"]

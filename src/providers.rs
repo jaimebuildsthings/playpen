@@ -11,7 +11,8 @@ use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +84,8 @@ pub(crate) struct Provider {
     pub(crate) default_model: Option<String>,
     /// Where to ask, from this Mac, which models there are.
     pub(crate) models_url: Option<String>,
+    /// Where to ask, from this Mac, for the model to be loaded into memory.
+    pub(crate) warmup_url: Option<String>,
     /// Names the harness takes that the model list leaves out: not checked.
     #[serde(default)]
     pub(crate) aliases: Vec<String>,
@@ -253,6 +256,65 @@ pub(crate) fn choose_model(
         }
     }
     Ok((model, models))
+}
+
+/// The request that has a local server load `model`: where to POST, and
+/// what. None when the provider has nothing to load or is in the cloud.
+fn warm_up_request(provider: &Provider, model: &str) -> Option<(String, serde_json::Value)> {
+    if provider.cloud {
+        return None;
+    }
+    let url = provider.warmup_url.clone()?;
+    Some((url, serde_json::json!({ "model": model })))
+}
+
+/// The longest a model may take to load. Nothing waits for it.
+const WARM_UP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Start loading the model into memory, in the background, so that the first
+/// prompt doesn't wait for it. Never blocks or fails the run: the receiver
+/// gets how long the load took, or why it didn't happen.
+/// Whether a refused load says the model is in memory already, as
+/// llama-server's router answers for a running model.
+fn already_loaded(body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    body.contains("already running") || body.contains("already loaded")
+}
+
+/// What a warm-up came to: how long the load took, `None` if the model was
+/// in memory already, or why it failed.
+pub(crate) type WarmUp = Result<Option<Duration>, String>;
+
+pub(crate) fn start_warm_up(provider: &Provider, model: &str) -> Option<Receiver<WarmUp>> {
+    let (url, body) = warm_up_request(provider, model)?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout(WARM_UP_TIMEOUT)
+            .redirects(0)
+            .build();
+        let started = Instant::now();
+        let outcome = match agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+        {
+            Ok(_) => Ok(Some(started.elapsed())),
+            Err(ureq::Error::Status(code, response)) => {
+                let text = response.into_string().unwrap_or_default();
+                if already_loaded(&text) {
+                    Ok(None)
+                } else {
+                    Err(format!("{url}: status code {code} {}", text.trim()))
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        // Nobody may be listening any more: the run went on without it.
+        let _ = send.send(outcome);
+    });
+    Some(receive)
 }
 
 /// Fetch the provider key from 1Password. It only ever lives in memory.
@@ -458,5 +520,51 @@ mod tests {
             serde_json::json!({"minimal": null, "low": "low", "medium": "low", "high": "high", "xhigh": "xhigh"})
         );
         assert!(providers.thinking_levels("x/Inkling-2-Mini-GGUF").is_empty());
+    }
+
+    #[test]
+    fn only_a_local_server_with_a_warmup_url_is_asked_to_load_the_model() {
+        let mut providers = load_providers().unwrap().providers;
+        assert_eq!(
+            warm_up_request(&providers["ollama"], "qwen3.8:27b"),
+            Some((
+                "http://127.0.0.1:11434/api/generate".to_string(),
+                serde_json::json!({"model": "qwen3.8:27b"})
+            ))
+        );
+        assert_eq!(
+            warm_up_request(&providers["llamacpp"], "org/model-GGUF:Q4_K_M"),
+            Some((
+                "http://127.0.0.1:8080/models/load".to_string(),
+                serde_json::json!({"model": "org/model-GGUF:Q4_K_M"})
+            ))
+        );
+        // A cloud provider is never asked, even with a URL to ask.
+        let openrouter = providers.get_mut("openrouter").unwrap();
+        assert_eq!(warm_up_request(openrouter, "vendor/m"), None);
+        openrouter.warmup_url = Some("http://127.0.0.1:1/load".to_string());
+        assert_eq!(warm_up_request(openrouter, "vendor/m"), None);
+    }
+
+    #[test]
+    fn a_server_that_cannot_load_the_model_only_says_why() {
+        let mut provider = load_providers().unwrap().providers.remove("llamacpp").unwrap();
+        // Nothing listens on port 1.
+        provider.warmup_url = Some("http://127.0.0.1:1/models/load".to_string());
+        let warming = start_warm_up(&provider, "m").expect("a local server was not asked");
+        let outcome = warming.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Err(why) = outcome else {
+            panic!("a server that is down was taken as having loaded the model");
+        };
+        assert!(why.contains("127.0.0.1:1"), "{why}");
+    }
+
+    #[test]
+    fn a_model_already_in_memory_is_not_a_failure() {
+        assert!(already_loaded(
+            r#"{"error":{"code":400,"message":"model is already running","type":"invalid_request_error"}}"#
+        ));
+        assert!(already_loaded("Model already loaded"));
+        assert!(!already_loaded(r#"{"error":{"message":"model not found"}}"#));
     }
 }
