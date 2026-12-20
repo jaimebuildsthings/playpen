@@ -2,6 +2,8 @@
 name = "playpen-gateway"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+publish = false
 description = "The only thing a playpen agent container can talk to"
 
 [dependencies]

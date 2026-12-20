@@ -3,6 +3,7 @@
 # playpen
 
 ![coverage](../../raw/badges/coverage.svg)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 `pen` runs a coding agent in a locked-down container on the current git repo.
 
@@ -268,3 +269,7 @@ cargo test --test container
 per crate. It needs `rustup component add llvm-tools` and
 `cargo install cargo-llvm-cov`. The fence itself is only built, and counted, on
 Linux. Every pull request runs all the tests.
+
+## License
+
+MIT; see `LICENSE`.

@@ -1,0 +1,9 @@
+name: Feature request
+description: Something `pen` could do.
+body:
+  - type: textarea
+    attributes:
+      label: What you want to do
+      description: The problem, not only the solution.
+    validations:
+      required: true

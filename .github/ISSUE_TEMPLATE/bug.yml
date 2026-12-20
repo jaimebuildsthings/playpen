@@ -1,0 +1,18 @@
+name: Bug report
+description: Something doesn't work as it should.
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you ran, what you expected and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output
+      description: The output of `pen -v`, with any keys removed.
+      render: text
+  - type: input
+    attributes:
+      label: Versions
+      description: macOS, `podman --version` and the commit of `pen`.
