@@ -18,6 +18,12 @@ RUN if [ -n "$TOOLS" ]; then \
       && apt-get install -y --no-install-recommends $TOOLS \
       && rm -rf /var/lib/apt/lists/*; \
     fi
+# npm packages from the `tools` setting, the ones marked `npm:`.
+ARG NPM_TOOLS=""
+RUN if [ -n "$NPM_TOOLS" ]; then \
+      npm install -g --ignore-scripts $NPM_TOOLS \
+      && rm -rf /root/.npm; \
+    fi
 # The fence is mounted here. Not every Podman makes the folder for WORKDIR.
 RUN mkdir -p /workspace
 WORKDIR /workspace

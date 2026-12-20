@@ -221,8 +221,28 @@ pub(crate) fn packages(conf: &Conf, harness: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// The extra system packages the user wants in every harness image, from
-/// the `tools` setting: a comma-separated list.
+/// Whether `name` is a package on the npm registry, `[@scope/]name[@version]`.
+/// npm would also take folders, URLs and GitHub repos; those are refused.
+fn npm_package(name: &str) -> bool {
+    let word = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let (scope, rest) = match name.strip_prefix('@').map(|scoped| scoped.split_once('/')) {
+        Some(Some((scope, rest))) => (Some(scope), rest),
+        Some(None) => return false,
+        None => (None, name),
+    };
+    let (package, version) = match rest.split_once('@') {
+        Some((package, version)) => (package, Some(version)),
+        None => (rest, None),
+    };
+    scope.is_none_or(word) && word(package) && version.is_none_or(word)
+}
+
+/// The extra packages the user wants in every harness image, from the
+/// `tools` setting: a comma-separated list of Debian packages and, marked
+/// with `npm:`, npm ones.
 pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     let Some(list) = conf.get("tools") else {
         return Ok(Vec::new());
@@ -236,10 +256,16 @@ pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     for name in &names {
         // They are passed to the image build as one space-separated value,
         // and from there to the package installer's command line.
-        let plain = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
-        if !plain || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        let good = match name.strip_prefix("npm:") {
+            Some(package) => npm_package(package),
+            None => {
+                name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c))
+            }
+        };
+        if !good {
             return Err(fail!("tools: `{name}` is not a package name."));
         }
     }
@@ -264,6 +290,34 @@ mod tests {
         assert_eq!(edited(text, "root", None), "# mine\nharness = pi\n");
         assert_eq!(edited("a = 1\na = 2\n", "a", Some("3")), "a = 3\n");
         assert_eq!(edited("", "a", Some("1")), "a = 1\n");
+    }
+
+    #[test]
+    fn npm_tools_come_from_the_registry_only() {
+        for good in ["rea-agents", "rea-agents@7.2.0", "@scope/name", "@scope/name@latest"] {
+            assert!(npm_package(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-g",
+            "a b",
+            "a;id",
+            "user/repo",
+            "../x",
+            "/x",
+            ".",
+            "@scope",
+            "@/x",
+            "@a/b/c",
+            "a@",
+            "a@-g",
+            "a@npm:b",
+            "a@file:x",
+            "https://x.example/a.tgz",
+            "git+ssh://x/a",
+        ] {
+            assert!(!npm_package(bad), "{bad}");
+        }
     }
 
     #[test]

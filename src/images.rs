@@ -59,9 +59,20 @@ fn image_tag(name: &str, context: &Path, packages: &[String], tools: &[String]) 
     format!("localhost/playpen-{name}:{}", &hex(&digest.finalize())[..12])
 }
 
+/// The npm packages in `tools`, without their `npm:`, and the system ones.
+fn split_tools(tools: &[String]) -> (Vec<&str>, Vec<&str>) {
+    let npm = tools.iter().filter_map(|tool| tool.strip_prefix("npm:")).collect();
+    let system = tools
+        .iter()
+        .map(String::as_str)
+        .filter(|tool| !tool.starts_with("npm:"))
+        .collect();
+    (npm, system)
+}
+
 /// Build the image if it is missing (or if forced). Return its tag.
 /// `packages` and `tools` are handed to the build as the `PACKAGES` and
-/// `TOOLS` arguments.
+/// `TOOLS` arguments, the `npm:` tools apart from the rest as `NPM_TOOLS`.
 fn ensure_image(
     conn: &str,
     name: &str,
@@ -83,8 +94,11 @@ fn ensure_image(
     if !packages.is_empty() {
         cmd.args(["--build-arg", &format!("PACKAGES={}", packages.join(" "))]);
     }
-    if !tools.is_empty() {
-        cmd.args(["--build-arg", &format!("TOOLS={}", tools.join(" "))]);
+    let (npm, system) = split_tools(tools);
+    for (arg, names) in [("TOOLS", system), ("NPM_TOOLS", npm)] {
+        if !names.is_empty() {
+            cmd.args(["--build-arg", &format!("{arg}={}", names.join(" "))]);
+        }
     }
     let built = cmd
         .args(["-t", &tag, "-t", &format!("localhost/playpen-{name}:latest"), "-f"])
@@ -121,4 +135,18 @@ pub(crate) fn ensure_images(
     )?;
     let agent = ensure_image(conn, harness, &harness_dir(harness), force, packages, tools)?;
     Ok(Images { gateway, fence, agent })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_tools;
+
+    #[test]
+    fn npm_tools_are_kept_apart_from_system_ones() {
+        let tools = ["jq", "npm:rea-agents@7.2.0", "imagemagick"].map(str::to_string);
+        assert_eq!(
+            split_tools(&tools),
+            (vec!["rea-agents@7.2.0"], vec!["jq", "imagemagick"])
+        );
+    }
 }
