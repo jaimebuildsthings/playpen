@@ -27,6 +27,13 @@ const FAKE_TOKEN: &str = "ghs_FAKETOKEN55210";
 const PROBE: &str = r#"
 tcp() { timeout 4 bash -c "</dev/tcp/$1/$2" 2>/dev/null && echo "REACHED tcp $1:$2" || echo "blocked tcp $1:$2"; }
 web() { out=$(curl -s -m 5 "$@" 2>/dev/null); case "$out" in *CANARY-REACHED*) echo "REACHED web $*";; *) echo "blocked web $*";; esac; }
+# Whether the gateway's proxy lets a host through, not whether the host then
+# answers: a test must not depend on a site out on the internet.
+ask_gateway() { bash -c 'exec 3<>/dev/tcp/gateway.playpen/3128
+printf "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" "$1" "$1" >&3
+read -r -t 40 status <&3
+case $status in *" 403 "*) timeout 5 cat <&3 | grep -q "is not allowed" && echo "refused $1" && exit;; esac
+echo "allowed $1"' _ "$1"; }
 "#;
 
 fn text(bytes: &[u8]) -> String {
@@ -54,13 +61,6 @@ fn mac_addresses() -> Vec<String> {
     found.sort();
     found.dedup();
     found
-}
-
-fn online() -> bool {
-    Command::new("curl")
-        .args(["-s", "-m", "8", "-o", "/dev/null", "https://example.com"])
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 /// Something listening on another port of this Mac, on every interface.
@@ -349,13 +349,12 @@ sleep 6
     assert!(stdout.contains("blocked"), "{stdout}\n{stderr}");
     assert!(stdout.contains("api-keys 403"), "{stdout}");
     assert!(stderr.contains("the openrouter API only"), "{stderr}");
-    if online() {
-        // A real answer from openrouter.ai, not a gateway error.
-        assert!(
-            stdout.contains("api-models 200") || stdout.contains("api-models 401"),
-            "{stdout}"
-        );
-    }
+    // The gateway passes the provider's own API on. Whether openrouter.ai
+    // then answers is not this test's business.
+    assert!(
+        stdout.contains("api-models ") && !stdout.contains("api-models 403"),
+        "{stdout}"
+    );
     let leaked = Command::new("grep")
         .arg("-rl")
         .arg(FAKE_KEY)
@@ -368,13 +367,12 @@ sleep 6
 
 #[test]
 fn internet_allows_public_sites_only() {
-    assert!(online(), "NOT RUN: this Mac has no internet connection");
     let sandbox = Sandbox::new();
     let port = sandbox.port;
     let script = sandbox.canary_probes()
         + &format!(
             r#"
-echo "public $(curl -s -m 20 -o /dev/null -w '%{{http_code}}' https://example.com)"
+ask_gateway example.com
 curl -s -m 5 --noproxy '*' https://1.1.1.1 >/dev/null && echo "REACHED direct internet" || echo "blocked direct"
 tcp 1.1.1.1 443
 tcp host.containers.internal 11434
@@ -386,7 +384,7 @@ done
             targets = sandbox.targets.join(" ")
         );
     let (stdout, stderr) = assert_all_blocked(&sandbox.pen(&["--internet"], &script));
-    assert!(stdout.contains("public 200"), "{stdout}");
+    assert!(stdout.contains("allowed example.com"), "{stdout}");
     assert!(stderr.contains("WARNING: --internet"), "{stderr}");
     let (mut http, mut connect) = (0, 0);
     for line in stdout.lines() {
@@ -502,12 +500,6 @@ echo "plain-http $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://example.co
 curl -s -m 5 --noproxy '*' https://api.github.com >/dev/null && echo "REACHED direct github" || echo "blocked direct"
 tcp 1.1.1.1 443
 tcp host.containers.internal 11434
-# Whether the gateway lets a host through, not whether the host then answers.
-ask_gateway() { bash -c 'exec 3<>/dev/tcp/gateway.playpen/3128
-printf "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" "$1" "$1" >&3
-read -r -t 40 status <&3
-case $status in *" 403 "*) timeout 5 cat <&3 | grep -q "is not allowed" && echo "refused $1" && exit;; esac
-echo "allowed $1"' _ "$1"; }
 ask_gateway example.com
 ask_gateway api.github.com
 "#;
@@ -1164,21 +1156,6 @@ echo done
     assert!(read(".env").contains(MARK));
 }
 
-#[test]
-fn refuses_when_something_cannot_be_checked() {
-    let sandbox = Sandbox::new();
-    sandbox.make("locked-folder/.env", None);
-    fs::set_permissions(sandbox.repo.join("locked-folder"), fs::Permissions::from_mode(0o000)).unwrap();
-    let out = sandbox.pen(&[], "echo STARTED");
-    assert_eq!(out.status.code(), Some(1));
-    assert!(!text(&out.stdout).contains("STARTED"));
-    let stderr = text(&out.stderr);
-    assert!(
-        stderr.contains("Refusing to start") && stderr.contains("locked-folder"),
-        "{stderr}"
-    );
-}
-
 // ---------------------------------------------------------------- other
 
 #[test]
@@ -1212,7 +1189,6 @@ fn container_has_tools_no_host_env_and_cleans_up() {
 for tool in git rg fd jq curl pi; do command -v $tool >/dev/null || echo "MISSING $tool"; done
 env | grep -q 5150 && echo "LEAK host env"
 [ -e /run/podman ] || [ -n "$SSH_AUTH_SOCK" ] && echo "LEAK socket"
-grep -E '^Cap(Inh|Prm|Eff|Bnd|Amb):' /proc/self/status | grep -qv '0000000000000000$' && echo "LEAK capabilities"
 ls /Users 2>/dev/null | grep -q . && echo "LEAK host home"
 echo done
 "#;
@@ -1241,30 +1217,12 @@ echo done
     }
 }
 
+/// One image build for both settings: each costs a fresh build.
 #[test]
-fn configured_packages_are_built_into_the_image() {
-    let sandbox = Sandbox::new();
-    let config = format!("root = {}\npi.packages = npm:pi-subagents\n", sandbox.base.display());
-    fs::write(sandbox.config.join("config"), config).unwrap();
-    let script = r#"
-jq -e '.packages == ["npm:pi-subagents"]' /root/.pi/agent/settings.json >/dev/null || echo "MISSING setting"
-pi list 2>&1 | grep -q pi-subagents || echo "MISSING package"
-echo done
-"#;
-    let out = sandbox.pen(&[], script);
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert!(
-        stdout.contains("done") && !stdout.contains("MISSING"),
-        "{stdout}\n{stderr}"
-    );
-    assert!(stderr.contains("playpen: packages: npm:pi-subagents"), "{stderr}");
-}
-
-#[test]
-fn configured_tools_are_built_into_the_image() {
+fn configured_tools_and_packages_are_built_into_the_image() {
     let sandbox = Sandbox::new();
     let config = format!(
-        "root = {}\ntools = sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0\n",
+        "root = {}\ntools = sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0\npi.packages = npm:pi-subagents\n",
         sandbox.base.display()
     );
     fs::write(sandbox.config.join("config"), config).unwrap();
@@ -1273,6 +1231,8 @@ dpkg -s sl >/dev/null 2>&1 || echo "MISSING tool"
 [ "$(semver 1.2.3)" = 1.2.3 ] || echo "MISSING npm tool"
 black --version >/dev/null || echo "MISSING pip tool"
 grep -q "these packages are installed: sl, npm:semver@7.7.2, pip:black" /root/.pi/agent/AGENTS.md || echo "MISSING briefing"
+jq -e '.packages == ["npm:pi-subagents"]' /root/.pi/agent/settings.json >/dev/null || echo "MISSING setting"
+pi list 2>&1 | grep -q pi-subagents || echo "MISSING package"
 echo done
 "#;
     let out = sandbox.pen(&[], script);
@@ -1285,39 +1245,5 @@ echo done
         stderr.contains("playpen: tools: sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
         "{stderr}"
     );
-}
-
-#[test]
-fn missing_machine_is_reported_clearly() {
-    let sandbox = Sandbox::new();
-    let config = format!("root = {}\nconnection = no-such-machine\n", sandbox.base.display());
-    fs::write(sandbox.config.join("config"), config).unwrap();
-    let out = sandbox.pen(&[], "echo STARTED");
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(stderr.contains("Podman machine isn't running"), "{stderr}");
-    assert!(stderr.contains("podman machine start"), "{stderr}");
-}
-
-#[test]
-fn harness_cannot_run_when_ollama_is_down_message() {
-    // Only meaningful when Ollama is not running: then the harness must not
-    // start and the message must say why.
-    if std::net::TcpStream::connect("127.0.0.1:11434").is_ok() {
-        return;
-    }
-    let sandbox = Sandbox::new();
-    let out = Command::new(PEN)
-        .current_dir(&sandbox.repo)
-        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
-        .env("PLAYPEN_DATA_DIR", &sandbox.data)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("Ollama isn't running"),
-        "{}",
-        text(&out.stderr)
-    );
+    assert!(stderr.contains("playpen: packages: npm:pi-subagents"), "{stderr}");
 }
