@@ -61,6 +61,7 @@ pen config --unset root         # remove one
 root = ~/Code                                # only open repos under this folder
 protect = ~/Code/dotfiles, ~/Code/x          # never open these repos
 harness = pi                                 # harness for plain `pen`
+provider = openrouter                        # provider for that harness (default: local)
 connection = playpen                         # Podman machine to run in (default)
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
@@ -106,8 +107,20 @@ own, set up once:
 4. `pen config github.app <the app's client ID>` and
    `pen config github.key op://vault/item/field`.
 
-The repo's `origin` must be on github.com. Commits are made under your git
-name and email, unsigned.
+The repo's `origin` must be on github.com. There is no signing key in the
+sandbox, so the agent is told to publish its commits through GitHub's API:
+GitHub signs those as the App, and they show as verified. A plain `git push`
+still works, with unsigned commits under your git name and email.
+
+## Several repos
+
+`pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
+repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
+path. A protected repo inside it is kept out: hidden like a secret, and listed at
+launch. Every repo's hide patterns apply
+to the whole folder. With `--github` the one token covers the repos found
+there, which must share one GitHub owner; one without a GitHub `origin` is
+left out. The agent can't create new repos (`git init`, `git clone`).
 
 ## Several repos
 
@@ -139,6 +152,10 @@ never talks to Rex; it only names the pane, at most 16 per run.
   `*.key`, `credentials.json` and `secrets/` don't exist for the agent, at
   any depth and in any spelling, including symlink targets and hard links.
   They are listed at launch; if anything can't be checked, nothing starts.
+  One that is committed and unchanged stays visible but read-only, and is
+  listed too: its content is in the repo's history, which the agent can read
+  anyway. Changed, untracked or only staged, it is hidden, and so is one that
+  changes during the run.
 - **Network:** the agent can reach only the gateway container, which forwards
   to the one selected model provider (see `gateway/README.md`). With
   `--internet` it also proxies HTTP/HTTPS to public addresses only: no LAN,

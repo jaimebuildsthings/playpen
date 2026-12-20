@@ -46,6 +46,11 @@ pub(crate) fn text(facts: &Facts) -> String {
     out += "- **Secrets:** secret files (`.env`, `*.pem`, `*.key`, `credentials.json`, `secrets/`\n  \
             and others the user chose) do not exist here and cannot be created. If the\n  \
             work needs one, say so; do not make a substitute.\n";
+    if facts.repo.is_some() {
+        out += "  One that git tracks shows as deleted in `git status`. It is not: never stage\n  \
+                or commit such a deletion. Add files by name, not with `git add -A` or\n  \
+                `git commit -a`. One you can see cannot be changed.\n";
+    }
     out += match (facts.internet, facts.github.is_some()) {
         (true, _) => {
             "- **Network:** the public internet is reachable through a proxy (the proxy\n  \
@@ -62,10 +67,23 @@ pub(crate) fn text(facts: &Facts) -> String {
     };
     out += &match (facts.github, facts.repo) {
         (Some(remote), _) => format!(
-            "- **Git and GitHub:** you can commit, and push to `origin` ({remote}). `gh` works\n  \
-             there only. Commits are unsigned. `.git/hooks` and `.git/config` cannot be\n  \
-             changed, except to add branches and GitHub remotes. Never leave a rebase\n  \
-             unfinished. Other GitHub hosts (logs, release downloads) are out of reach.\n"
+            "- **Git and GitHub:** you can commit here, and change `origin` ({remote}). `gh` works\n  \
+             there only. `.git/hooks` and `.git/config` cannot be changed, except to add\n  \
+             branches and GitHub remotes. Never leave a rebase unfinished. Other GitHub\n  \
+             hosts (logs, release downloads) are out of reach.\n\
+             - **Publish commits through the API, not with `git push`.** There is no signing\n  \
+             key here, so a pushed commit is unsigned, and the user's repos need verified\n  \
+             ones. A commit made through the API is signed by GitHub. With `gh api`, under\n  \
+             `repos/OWNER/REPO/`:\n  \
+             1. `git/blobs`: one per changed file (base64 content).\n  \
+             2. `git/trees`: `base_tree` is the parent commit's tree; one entry per file with\n     \
+             its path, mode, `type: blob` and blob `sha` (`sha: null` deletes it).\n  \
+             3. `git/commits`: `message`, `tree` and `parents` only. Naming an author or a\n     \
+             committer leaves it unsigned.\n  \
+             4. `git/refs`: create the branch, or PATCH `git/refs/heads/BRANCH` to the commit.\n  \
+             5. `git fetch origin`, then `git reset origin/BRANCH`, so your branch is that commit.\n  \
+             One API commit per commit you want in the history. Check with\n  \
+             `gh api repos/OWNER/REPO/commits/SHA --jq .commit.verification.verified`.\n"
         ),
         (None, Some(_)) => "- **Git:** `.git` is read-only. You can read history and diffs, but not commit,\n  \
                             switch branches or push. Leave changes in the working tree and tell the user.\n"
@@ -133,6 +151,7 @@ mod tests {
                 && plain.contains("read-only")
         );
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
+        assert!(plain.contains("never stage"));
         let full = text(&Facts {
             repo: Some("site"),
             repos: &[],
@@ -144,6 +163,7 @@ mod tests {
         });
         assert!(full.contains("only `github.com`") && full.contains("(me/site)") && full.contains("pen-task"));
         assert!(!full.contains("read-only"));
+        assert!(full.contains("git/commits") && !plain.contains("git/commits"));
         assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
         let scratch = text(&Facts {
             repo: None,
@@ -155,6 +175,7 @@ mod tests {
             tools: &[],
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
+        assert!(!scratch.contains("never stage"));
         let repos = ["api".to_string(), "web".to_string()];
         let org = text(&Facts {
             repo: Some("acme"),

@@ -4,7 +4,7 @@
 use super::attr::{attr, is_kind, kind_of};
 use super::sys::{self, cstring, open_exact, read_folder, stat_at, Res};
 use super::tables::Handle;
-use super::{join, Fence, Place};
+use super::{file_stamp, join, Fence, Place};
 use crate::gitconfig;
 use crate::policy::{in_git, valid_name};
 use fuser::{Errno, FileAttr, FileHandle, FileType, INodeNo, RenameFlags, TimeOrNow};
@@ -56,6 +56,13 @@ impl Fence {
     pub(super) fn do_setattr(&self, ino: INodeNo, changes: Changes, fh: Option<FileHandle>) -> Res<FileAttr> {
         let object = self.object(ino)?;
         self.writable(&object.rel)?;
+        // A hidden folder opened up for a shown file stays as it is.
+        if self
+            .policy
+            .shown_only(&object.rel, is_kind(&object.stat, libc::S_IFDIR))
+        {
+            return Err(Errno::EROFS);
+        }
         if let Some(mode) = changes.mode {
             if is_kind(&object.stat, libc::S_IFLNK) {
                 return Err(Errno::ENOTSUP);
@@ -270,7 +277,12 @@ impl Fence {
             self.writable(&object.rel)?;
         }
         let fd = sys::reopen(&object.fd, plain_flags(flags))?;
-        Ok(self.tables().add_handle(Handle::File(File::from(fd))))
+        let handle = self.tables().add_handle(Handle::File(File::from(fd)));
+        if self.policy.shown_only(&object.rel, false) {
+            // Every read through this handle is checked against the file as it is now.
+            self.guarded().insert(handle.0, file_stamp(&object.stat));
+        }
+        Ok(handle)
     }
 
     pub(super) fn do_create(
@@ -338,9 +350,19 @@ impl Fence {
                     Err(_) => continue,
                 },
             };
-            if !self.policy.is_hidden(&join(&object.rel, &name), mode == libc::S_IFDIR) {
-                entries.push((name, kind_of(mode)));
+            let rel = join(&object.rel, &name);
+            let is_dir = mode == libc::S_IFDIR;
+            if self.policy.is_hidden(&rel, is_dir) {
+                continue;
             }
+            if self.policy.shown_only(&rel, is_dir) {
+                // Listed only while it is what was checked at the start.
+                match stat_at(object.fd.as_raw_fd(), &cstring(&name)?) {
+                    Ok(stat) if !self.is_hidden(&rel, &stat) => {}
+                    _ => continue,
+                }
+            }
+            entries.push((name, kind_of(mode)));
         }
         Ok(self.tables().add_handle(Handle::Folder(entries)))
     }
@@ -370,6 +392,14 @@ impl Fence {
             }
         }
         data.truncate(filled);
+        // A shown file that changed on the Mac since it was checked may hold
+        // a secret by now. Checked after the read, so a change during it counts.
+        let expected = self.guarded().get(&fh.0).copied();
+        if let Some(expected) = expected {
+            if file_stamp(&stat_at(file.as_raw_fd(), c"")?) != expected {
+                return Err(Errno::EACCES);
+            }
+        }
         Ok(data)
     }
 
@@ -390,6 +420,7 @@ impl Fence {
 
     /// Close an open file or folder.
     pub(super) fn do_release(&self, fh: FileHandle) {
+        self.guarded().remove(&fh.0);
         self.tables().release(fh);
     }
 

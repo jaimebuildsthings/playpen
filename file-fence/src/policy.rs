@@ -11,6 +11,11 @@ pub struct Policy {
     listed: HashSet<String>,
     /// Folders that hold something hidden, in lower case.
     holders: HashSet<String>,
+    /// Files shown although a rule or a hidden folder covers them, in lower
+    /// case: what they hold is in the repo's history already.
+    shown: HashSet<String>,
+    /// The folders that lead to those files, in lower case.
+    shown_dirs: HashSet<String>,
     /// True when the agent may work with git: see `locked`.
     git_work: bool,
     /// The repos whose own `.git` that applies to, as folders relative to
@@ -36,9 +41,30 @@ impl Policy {
             rules: parse_patterns(patterns)?,
             listed,
             holders,
+            shown: HashSet::new(),
+            shown_dirs: HashSet::new(),
             git_work: false,
             git_roots: vec![String::new()],
         })
+    }
+
+    /// Show these files, and the folders on the way to them, whatever the
+    /// rules say. Nothing else in such a folder becomes visible, and a folder
+    /// opened up this way can be neither moved nor removed.
+    pub fn with_shown(mut self, shown: &[String]) -> Policy {
+        for path in shown {
+            let path = path.trim_matches('/').to_lowercase();
+            let folders: Vec<String> = path
+                .match_indices('/')
+                .map(|(slash, _)| path[..slash].to_string())
+                .collect();
+            if folders.iter().any(|folder| self.hit(folder, true)) {
+                self.holders.extend(folders.iter().cloned());
+            }
+            self.shown_dirs.extend(folders);
+            self.shown.insert(path);
+        }
+        self
     }
 
     /// Let the agent change the repo's own `.git`, except what git would run.
@@ -110,7 +136,29 @@ impl Policy {
         if rel.is_empty() {
             return false;
         }
+        let lower = rel.to_lowercase();
+        if (is_dir && self.shown_dirs.contains(&lower)) || (!is_dir && self.shown.contains(&lower)) {
+            return false;
+        }
+        self.covered(rel, is_dir)
+    }
+
+    /// True if a rule or the launch list covers the path or a folder it is in.
+    fn covered(&self, rel: &str, is_dir: bool) -> bool {
         rel.match_indices('/').any(|(slash, _)| self.hit(&rel[..slash], true)) || self.hit(rel, is_dir)
+    }
+
+    /// True if the path is visible only as a shown file, or as a folder
+    /// opened up for one. Its name alone is not enough: the fence shows it
+    /// only while it is the very file or folder checked at the start, and
+    /// never lets the agent change it.
+    pub fn shown_only(&self, rel: &str, is_dir: bool) -> bool {
+        let lower = rel.to_lowercase();
+        if is_dir {
+            self.shown_dirs.contains(&lower) && self.covered(rel, true)
+        } else {
+            self.shown.contains(&lower)
+        }
     }
 
     /// True if this folder had something hidden in it when the run started,
@@ -283,6 +331,54 @@ mod tests {
         assert!(!policy.is_hidden("store/other", false));
         assert!(policy.holds_hidden("store") && policy.holds_hidden("Store"));
         assert!(!policy.holds_hidden("src") && !policy.holds_hidden(""));
+    }
+
+    #[test]
+    fn shown_files_are_visible_and_nothing_else_in_their_folders_is() {
+        let shown = [
+            ".npmrc".to_string(),
+            "infra/Secrets/app.enc.yaml".to_string(),
+            "store/vault/public.txt".to_string(),
+        ];
+        let policy = Policy::new(&format!("{DEFAULT_PATTERNS}.npmrc\n"), &["store/vault/".to_string()])
+            .unwrap()
+            .with_shown(&shown);
+        for rel in [
+            ".npmrc",
+            ".NPMRC",
+            "infra/secrets/app.enc.yaml",
+            "store/vault/public.txt",
+        ] {
+            assert!(!policy.is_hidden(rel, false), "{rel}");
+        }
+        for rel in ["infra", "infra/secrets", "INFRA/SECRETS", "store/vault"] {
+            assert!(!policy.is_hidden(rel, true), "{rel}");
+        }
+        for rel in [
+            "sub/.npmrc",
+            "infra/secrets/real.key",
+            "infra/secrets/other.yaml",
+            "store/vault/private.txt",
+            "other/secrets/app.enc.yaml",
+        ] {
+            assert!(policy.is_hidden(rel, false), "{rel}");
+        }
+        // A folder in place of a shown file, or a file in place of an opened folder, is not shown.
+        assert!(policy.is_hidden("infra/secrets/app.enc.yaml", true));
+        assert!(policy.is_hidden("infra/secrets/sub", true));
+        for rel in ["infra", "infra/secrets", "store", "store/vault"] {
+            assert!(policy.holds_hidden(rel), "{rel}");
+        }
+        assert!(!policy.holds_hidden("src"));
+        // What is visible only by exception is known as such, in any spelling.
+        for rel in [".npmrc", ".NPMRC", "infra/secrets/app.enc.yaml"] {
+            assert!(policy.shown_only(rel, false), "{rel}");
+        }
+        for rel in ["infra/secrets", "Infra/Secrets", "store/vault"] {
+            assert!(policy.shown_only(rel, true), "{rel}");
+        }
+        assert!(!policy.shown_only("infra", true) && !policy.shown_only("store", true));
+        assert!(!policy.shown_only("readme.md", false) && !policy.shown_only("infra/secrets/real.key", false));
     }
 
     #[test]
