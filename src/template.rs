@@ -179,6 +179,15 @@ mod tests {
     }
 
     #[test]
+    fn pi_llamacpp_config_sends_only_thinking_levels_the_model_takes() {
+        let files = pi_config("llamacpp", "local");
+        let llamacpp = &files["/root/.pi/agent/models.json"]["providers"]["llamacpp"];
+        assert_eq!(llamacpp["baseUrl"], "http://gateway.playpen:8080/v1");
+        // Qwen4's chat template refuses "medium", the level Pi starts with.
+        assert_eq!(llamacpp["models"][0]["thinkingLevelMap"]["medium"], "low");
+    }
+
+    #[test]
     fn pi_openrouter_config_has_no_key_and_names_the_model() {
         let files = pi_config("openrouter", "x/y");
         let openrouter = &files["/root/.pi/agent/models.json"]["providers"]["openrouter"];
