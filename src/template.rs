@@ -205,6 +205,31 @@ mod tests {
         assert_eq!(subscription["model"], "sonnet");
     }
 
+    fn hermes_config(provider: &str, model: &str) -> serde_json::Value {
+        let providers = load_providers().unwrap();
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let harness = load_harness("hermes").unwrap();
+        // Hermes's managed scope: it wins over the config.yaml in its home.
+        assert_eq!(harness.config[0].path, "/etc/hermes/config.yaml");
+        serde_json::from_str(&render("hermes", &harness.config[0], provider, &vars).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hermes_config_points_only_at_the_gateway() {
+        let local = hermes_config("ollama", "qwen3.8:27b");
+        assert_eq!(local["model"]["provider"], "custom");
+        assert_eq!(local["model"]["base_url"], "http://gateway.playpen:8080/v1");
+        assert_eq!(local["model"]["api_key"], "playpen-gateway");
+        assert_eq!(local["model"]["default"], "qwen3.8:27b");
+        assert_eq!(local["model"]["context_length"], 64000);
+        assert_eq!(local["updates"]["check"], false);
+        // Hermes's own `openrouter` provider would want a key of its own.
+        let openrouter = hermes_config("openrouter", "x/y");
+        assert_eq!(openrouter["model"]["provider"], "custom");
+        assert_eq!(openrouter["model"]["base_url"], "http://gateway.playpen:8080/api/v1");
+        assert_eq!(openrouter["model"]["default"], "x/y");
+    }
+
     #[test]
     fn pi_local_config() {
         let files = pi_config("ollama", "qwen3.8:27b");

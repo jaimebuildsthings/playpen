@@ -1,0 +1,24 @@
+# Hermes Agent, by Nous Research.
+#
+# Settings are explained in ../README.md.
+
+command = ["hermes"]
+
+# A Hermes profile of its own: chats (state.db), memories and the skills it
+# writes. Hermes itself stays in /root/.hermes, in the image, so that
+# `pen build hermes` updates it.
+history = "/root/.hermes/profiles/playpen"
+
+# The identity slot of Hermes's prompt, used instead of its built-in one. It
+# is the only file of standing instructions Hermes reads from its home.
+instructions = "/root/.hermes/profiles/playpen/SOUL.md"
+
+[env]
+HERMES_HOME = "/root/.hermes/profiles/playpen"
+
+# Hermes's managed scope wins over the config.yaml and .env in its home and
+# over the environment, so neither the agent nor `hermes model` can point it
+# elsewhere. JSON is also YAML, and a .json template has its values escaped.
+[[config]]
+path = "/etc/hermes/config.yaml"
+template = "config.json"

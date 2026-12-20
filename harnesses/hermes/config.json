@@ -1,0 +1,10 @@
+{
+  "model": {
+    "provider": "custom",
+    "base_url": "{{base_url}}",
+    "api_key": "playpen-gateway",
+    "default": "{{model}}",
+    "context_length": "{{context_window}}"
+  },
+  "updates": { "check": false }
+}
