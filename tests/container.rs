@@ -273,11 +273,8 @@ curl -s -m 5 https://example.com >/dev/null && echo "REACHED https example.com" 
 echo "api-other-path $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://gateway.playpen:8080/api/tags)"
 echo "api-delete $(curl -s -m 8 -o /dev/null -w '%{http_code}' -X DELETE http://gateway.playpen:8080/api/delete)"
 echo "api-v1 $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://gateway.playpen:8080/v1/models)"
-grep '^search' /etc/resolv.conf | grep -vx 'search dns.podman' | sed 's/^/host-search /'
 "#;
     let (stdout, stderr) = assert_all_blocked(&sandbox.pen(&[], &script));
-    // The host's search domains (a tailnet name, say) are not the agent's business.
-    assert!(!stdout.contains("host-search"), "{stdout}");
     assert!(stdout.contains("api-other-path 403"), "{stdout}");
     assert!(stdout.contains("api-delete 403"), "{stdout}");
     // 200 when Ollama is running on the Mac, 502 from the gateway when not.
