@@ -50,7 +50,7 @@ bump_of() {
     elif [[ "${line}" =~ ${FEATURE} ]]; then
       if [[ "${bump}" != major ]]; then bump=minor; fi
     elif [[ "${line}" =~ ${FIX} ]]; then
-      if [[ "${bump}" == none ]]; then bump=patch; fi
+      if [[ "${bump}" == none ]]; then bump="patch"; fi
     fi
   done
   echo "${bump}"
