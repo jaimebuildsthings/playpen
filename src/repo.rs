@@ -504,6 +504,8 @@ pub(crate) fn ignored_but_visible(root: &Path, hidden: &[secrets::Hidden]) -> Ve
         .split('\0')
         .filter(|entry| !entry.is_empty() && !entry.ends_with(".DS_Store"))
         .filter(|entry| !is_hidden(entry.trim_end_matches('/')))
+        // Not visible either: the sandbox has its own.
+        .filter(|entry| !entry.split('/').any(|part| secrets::SWAPPED.contains(&part)))
         .map(str::to_string)
         .collect();
     visible.sort_by_key(|entry| entry.ends_with('/')); // files first

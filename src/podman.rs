@@ -190,9 +190,9 @@ pub(crate) fn fill_run_volume(
     Ok(())
 }
 
-/// The volume that keeps a harness's chat history for one repo.
-pub(crate) fn history_volume(harness: &str, root: &Path) -> String {
-    let id: String = repo_id(root)
+/// A repo's id in a form a volume name can hold.
+fn volume_id(root: &Path) -> String {
+    repo_id(root)
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
@@ -201,8 +201,17 @@ pub(crate) fn history_volume(harness: &str, root: &Path) -> String {
                 '_'
             }
         })
-        .collect();
-    format!("playpen-history-{harness}-{id}")
+        .collect()
+}
+
+/// The volume that keeps a harness's chat history for one repo.
+pub(crate) fn history_volume(harness: &str, root: &Path) -> String {
+    format!("playpen-history-{harness}-{}", volume_id(root))
+}
+
+/// The volume that keeps a repo's Linux `node_modules` folders.
+pub(crate) fn deps_volume(root: &Path) -> String {
+    format!("playpen-deps-{}", volume_id(root))
 }
 
 /// The IPv4 range of a Podman network.
@@ -247,5 +256,9 @@ mod tests {
         let name = history_volume("pi", Path::new("/x/my repo (v2).io"));
         assert!(name.starts_with("playpen-history-pi-my_repo__v2_.io-"), "{name}");
         assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)));
+        let deps = deps_volume(Path::new("/x/my repo (v2).io"));
+        assert!(deps.starts_with("playpen-deps-my_repo__v2_.io-"), "{deps}");
+        // Never taken for a dead run's leftovers.
+        assert!(run_pid(&deps).is_none() && run_pid(&deps_volume(Path::new("/x/123"))).is_none());
     }
 }

@@ -101,10 +101,10 @@ impl Fence {
         is_dir: bool,
         make: impl FnOnce(&Place) -> Res<()>,
     ) -> Res<FileAttr> {
-        let place = self.place(parent, name, Errno::EACCES)?;
+        let place = self.new_place(parent, name)?;
         self.creatable(&place.rel, is_dir)?;
         make(&place)?;
-        self.changed(&place.folder_rel);
+        self.changed(&place.key);
         self.entry(parent, &place)
     }
 
@@ -145,9 +145,19 @@ impl Fence {
         if folder && self.policy.holds_hidden(&place.rel) {
             return Err(Errno::ENOTEMPTY);
         }
+        if folder && self.swap_for(&place.rel).is_none() {
+            // A repo folder: what the swap storage keeps for it goes first.
+            // If that still holds a swapped folder, this one is not empty.
+            if let Some(beside) = self.beside(&place.folder_rel) {
+                match sys::remove(&beside, &place.c_name, true) {
+                    Err(error) if error.code() != libc::ENOENT => return Err(error),
+                    _ => {}
+                }
+            }
+        }
         sys::remove(&place.folder, &place.c_name, folder)?;
         self.tables().retire(parent.0, &place.name);
-        self.changed(&place.folder_rel);
+        self.changed(&place.key);
         Ok(())
     }
 
@@ -168,7 +178,11 @@ impl Fence {
         if is_dir && self.policy.holds_hidden(&from.rel) {
             return Err(Errno::EBUSY);
         }
-        let to = self.place(new_parent, new_name, Errno::EACCES)?;
+        let to = self.new_place(new_parent, new_name)?;
+        if self.swap_for(&from.rel).is_some() != self.swap_for(&to.rel).is_some() {
+            // Between the repo and the sandbox's own storage: tools copy instead.
+            return Err(Errno::EXDEV);
+        }
         let plain_file = is_kind(&stat, libc::S_IFREG);
         if flags.is_empty()
             && plain_file
@@ -178,7 +192,7 @@ impl Fence {
             // How git saves its config: a finished file renamed onto it.
             self.replace_git_config(&from, &to)?;
             self.tables().renamed(parent.0, &from.name, new_parent.0, &to.name);
-            self.changed(&from.folder_rel);
+            self.changed(&from.key);
             return Ok(());
         }
         if in_git(&to.rel) && !plain_file {
@@ -193,7 +207,7 @@ impl Fence {
             }
         }
         self.creatable(&to.rel, is_dir)?;
-        if self.names(&to.folder_rel, &to.folder)?.contains(&to.name) {
+        if self.names(&to.key, &to.folder)?.contains(&to.name) {
             // Replacing that exact name: it must not be a hidden file under a plain name.
             let existing = stat_at(to.folder.as_raw_fd(), &to.c_name)?;
             if self.is_hidden(&to.rel, &existing) {
@@ -222,6 +236,18 @@ impl Fence {
                 return Err(Errno::EACCES);
             }
             sys::rename(&from.folder, &from.c_name, &to.folder, &to.c_name, flags.bits())?;
+        }
+        if is_dir && self.swap_for(&from.rel).is_none() {
+            // A repo folder moved: what the swap storage keeps for it follows.
+            // Best effort: if it cannot, the swapped folders in it start empty.
+            if let (Some(swap), Some(beside)) = (&self.swap, self.beside(&from.folder_rel)) {
+                if stat_at(beside.as_raw_fd(), &from.c_name).is_ok() && sys::make_folders(swap, &to.folder_rel).is_ok()
+                {
+                    if let Ok(target) = sys::open_folder(swap.as_raw_fd(), &to.folder_rel) {
+                        let _ = sys::rename(&beside, &from.c_name, &target, &to.c_name, 0);
+                    }
+                }
+            }
         }
         self.tables().renamed(parent.0, &from.name, new_parent.0, &to.name);
         Ok(())
@@ -292,9 +318,9 @@ impl Fence {
         mode: u32,
         flags: i32,
     ) -> Res<(FileAttr, FileHandle)> {
-        let place = self.place(parent, name, Errno::EACCES)?;
+        let place = self.new_place(parent, name)?;
         self.creatable(&place.rel, false)?;
-        let fd = if self.names(&place.folder_rel, &place.folder)?.contains(&place.name) {
+        let fd = if self.names(&place.key, &place.folder)?.contains(&place.name) {
             // It exists under exactly this name: open that file.
             if flags & libc::O_EXCL != 0 {
                 return Err(Errno::EEXIST);
@@ -319,7 +345,7 @@ impl Fence {
                     error
                 }
             })?;
-            self.changed(&place.folder_rel);
+            self.changed(&place.key);
             fd
         };
         let stat = stat_at(fd.as_raw_fd(), c"")?;
@@ -334,6 +360,21 @@ impl Fence {
             (".".to_string(), FileType::Directory),
             ("..".to_string(), FileType::Directory),
         ];
+        let in_swap = self.swap_for(&object.rel).is_some();
+        if !in_swap {
+            // The swapped names that exist for this repo folder.
+            if let Some(beside) = self.beside(&object.rel) {
+                for (name, _) in read_folder(beside.as_raw_fd())? {
+                    let Ok(name) = String::from_utf8(name) else { continue };
+                    if !valid_name(&name) || self.swap_for(&join(&object.rel, &name)).is_none() {
+                        continue;
+                    }
+                    if let Ok(stat) = stat_at(beside.as_raw_fd(), &cstring(&name)?) {
+                        entries.push((name, kind_of(stat.st_mode)));
+                    }
+                }
+            }
+        }
         for (name, kind) in read_folder(object.fd.as_raw_fd())? {
             let Ok(name) = String::from_utf8(name) else { continue };
             if !valid_name(&name) {
@@ -353,6 +394,10 @@ impl Fence {
             let rel = join(&object.rel, &name);
             let is_dir = mode == libc::S_IFDIR;
             if self.policy.is_hidden(&rel, is_dir) {
+                continue;
+            }
+            if !in_swap && self.swap_for(&rel).is_some() {
+                // The Mac's copy of a swapped folder is never shown.
                 continue;
             }
             if self.policy.shown_only(&rel, is_dir) {

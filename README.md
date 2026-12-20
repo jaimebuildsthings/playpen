@@ -84,7 +84,14 @@ playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
 
 Chat history is kept per harness and repo in Podman volumes named
-`playpen-history-<harness>-<repo>`. The Podman machine only needs to share
+`playpen-history-<harness>-<repo>`.
+
+Every `node_modules` folder the agent sees is the sandbox's own, at any depth:
+built for Linux, kept per repo in the volume `playpen-deps-<repo>`, and never
+mixed with yours, which the agent can neither see nor change. It starts
+empty: let the agent install in one `--internet` run (`npm ci`,
+`pnpm install`), and later runs have it offline. To start over, remove the
+volume with `podman volume rm`. The Podman machine only needs to share
 the folder your repos are in.
 
 ## GitHub
@@ -142,6 +149,9 @@ never talks to Rex; it only names the pane, at most 16 per run.
   listed too: its content is in the repo's history, which the agent can read
   anyway. Changed, untracked or only staged, it is hidden, and so is one that
   changes during the run.
+- **Packages:** your `node_modules` folders are not given to the agent; see
+  above. Hide patterns do not apply inside the sandbox's own, as packages ship
+  files named like secrets.
 - **Network:** the agent can reach only the gateway container, which forwards
   to the one selected model provider (see `gateway/README.md`). With
   `--internet` it also proxies HTTP/HTTPS to public addresses only: no LAN,

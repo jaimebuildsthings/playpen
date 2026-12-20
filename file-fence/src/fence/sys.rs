@@ -72,6 +72,20 @@ pub(super) fn open_folder(root: RawFd, rel: &str) -> Res<OwnedFd> {
     owned(fd as libc::c_int)
 }
 
+/// Make the folders of `rel` below `root`, those that are missing, never
+/// through a symlink.
+pub(super) fn make_folders(root: &OwnedFd, rel: &str) -> Res<()> {
+    let mut at = open_folder(root.as_raw_fd(), "")?;
+    for part in rel.split('/').filter(|part| !part.is_empty()) {
+        match make_folder(&at, &cstring(part)?, 0o755) {
+            Err(error) if error.code() != libc::EEXIST => return Err(error),
+            _ => {}
+        }
+        at = open_folder(at.as_raw_fd(), part)?;
+    }
+    Ok(())
+}
+
 /// Information about `name` in `folder`, or about `folder` itself for "".
 /// A symlink is described, never followed.
 pub(super) fn stat_at(folder: RawFd, name: &CStr) -> Res<libc::stat> {
