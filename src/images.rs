@@ -59,20 +59,22 @@ fn image_tag(name: &str, context: &Path, packages: &[String], tools: &[String]) 
     format!("localhost/playpen-{name}:{}", &hex(&digest.finalize())[..12])
 }
 
-/// The npm packages in `tools`, without their `npm:`, and the system ones.
-fn split_tools(tools: &[String]) -> (Vec<&str>, Vec<&str>) {
-    let npm = tools.iter().filter_map(|tool| tool.strip_prefix("npm:")).collect();
-    let system = tools
-        .iter()
-        .map(String::as_str)
-        .filter(|tool| !tool.starts_with("npm:"))
-        .collect();
-    (npm, system)
+/// The build arguments for `tools`: the system packages, and the `npm:` and
+/// `pip:` ones without that mark.
+fn tool_args(tools: &[String]) -> [(&'static str, Vec<&str>); 3] {
+    let marked = |mark: &str| tools.iter().filter_map(|tool| tool.strip_prefix(mark)).collect();
+    let system = tools.iter().map(String::as_str).filter(|tool| !tool.contains(':'));
+    [
+        ("TOOLS", system.collect()),
+        ("NPM_TOOLS", marked("npm:")),
+        ("PIP_TOOLS", marked("pip:")),
+    ]
 }
 
 /// Build the image if it is missing (or if forced). Return its tag.
 /// `packages` and `tools` are handed to the build as the `PACKAGES` and
-/// `TOOLS` arguments, the `npm:` tools apart from the rest as `NPM_TOOLS`.
+/// `TOOLS` arguments, with the `npm:` and `pip:` tools apart as
+/// `NPM_TOOLS` and `PIP_TOOLS`.
 fn ensure_image(
     conn: &str,
     name: &str,
@@ -94,8 +96,7 @@ fn ensure_image(
     if !packages.is_empty() {
         cmd.args(["--build-arg", &format!("PACKAGES={}", packages.join(" "))]);
     }
-    let (npm, system) = split_tools(tools);
-    for (arg, names) in [("TOOLS", system), ("NPM_TOOLS", npm)] {
+    for (arg, names) in tool_args(tools) {
         if !names.is_empty() {
             cmd.args(["--build-arg", &format!("{arg}={}", names.join(" "))]);
         }
@@ -139,11 +140,18 @@ pub(crate) fn ensure_images(
 
 #[cfg(test)]
 mod tests {
-    use super::split_tools;
+    use super::tool_args;
 
     #[test]
-    fn npm_tools_are_kept_apart_from_system_ones() {
-        let tools = ["jq", "npm:prettier@3.6.2", "imagemagick"].map(str::to_string);
-        assert_eq!(split_tools(&tools), (vec!["prettier@3.6.2"], vec!["jq", "imagemagick"]));
+    fn npm_and_pip_tools_are_kept_apart_from_system_ones() {
+        let tools = ["jq", "npm:prettier@3.6.2", "pip:black==25.1.0", "imagemagick"].map(str::to_string);
+        assert_eq!(
+            tool_args(&tools),
+            [
+                ("TOOLS", vec!["jq", "imagemagick"]),
+                ("NPM_TOOLS", vec!["prettier@3.6.2"]),
+                ("PIP_TOOLS", vec!["black==25.1.0"]),
+            ]
+        );
     }
 }

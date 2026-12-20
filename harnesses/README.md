@@ -9,8 +9,8 @@ A harness folder holds:
   add-on packages, install each name in the `PACKAGES` build argument
   (space-separated, from the `<name>.packages` setting). Install the
   system packages named in the `TOOLS` build argument (space-separated,
-  from the `tools` setting) too, and the npm packages in `NPM_TOOLS` (the
-  ones marked `npm:` there). `pen --shell`
+  from the `tools` setting) too, and the npm and PyPI packages in
+  `NPM_TOOLS` and `PIP_TOOLS` (the ones marked `npm:` and `pip:` there). `pen --shell`
   needs `bash` in it. The image must have a `/workspace` folder. Any `ENTRYPOINT` is ignored.
 - `harness.toml`: how to start the agent (below).
 - One template per config file the agent needs.

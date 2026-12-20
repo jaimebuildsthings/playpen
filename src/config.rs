@@ -240,9 +240,31 @@ fn npm_package(name: &str) -> bool {
     scope.is_none_or(word) && word(package) && version.is_none_or(word)
 }
 
+/// Whether `name` is a package on PyPI, `name[extra]==version`, where the
+/// extra and the version can be left out. pip would also take folders, URLs
+/// and options; those are refused.
+fn pip_package(name: &str) -> bool {
+    let word = |text: &str, more: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c) || more.contains(c))
+    };
+    let (package, version) = match name.split_once("==") {
+        Some((package, version)) => (package, Some(version)),
+        None => (name, None),
+    };
+    let (package, extra) = match package.strip_suffix(']').map(|open| open.split_once('[')) {
+        Some(Some((package, extra))) => (package, Some(extra)),
+        Some(None) => return false,
+        None => (package, None),
+    };
+    word(package, "") && extra.is_none_or(|e| word(e, "")) && version.is_none_or(|v| word(v, "+!"))
+}
+
 /// The extra packages the user wants in every harness image, from the
 /// `tools` setting: a comma-separated list of Debian packages and, marked
-/// with `npm:`, npm ones.
+/// with `npm:` or `pip:`, npm and PyPI ones.
 pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     let Some(list) = conf.get("tools") else {
         return Ok(Vec::new());
@@ -256,9 +278,10 @@ pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     for name in &names {
         // They are passed to the image build as one space-separated value,
         // and from there to the package installer's command line.
-        let good = match name.strip_prefix("npm:") {
-            Some(package) => npm_package(package),
-            None => {
+        let good = match name.split_once(':') {
+            Some(("npm", package)) => npm_package(package),
+            Some(("pip", package)) => pip_package(package),
+            _ => {
                 name.starts_with(|c: char| c.is_ascii_alphanumeric())
                     && name
                         .chars()
@@ -317,6 +340,42 @@ mod tests {
             "git+ssh://x/a",
         ] {
             assert!(!npm_package(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pip_tools_come_from_pypi_only() {
+        for good in [
+            "black",
+            "black==25.1.0",
+            "black[jupyter]",
+            "black[jupyter]==25.1.0",
+            "a==1!2.0+x",
+        ] {
+            assert!(pip_package(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-r",
+            "a b",
+            "a;id",
+            "user/repo",
+            "./x",
+            ".",
+            "a==",
+            "a==-r",
+            "a[",
+            "a]",
+            "a[]",
+            "a[*]",
+            "[x]",
+            "a[x]y",
+            "a@file:x",
+            "a>=1",
+            "https://x.example/a.whl",
+            "git+https://x/a",
+        ] {
+            assert!(!pip_package(bad), "{bad}");
         }
     }
 

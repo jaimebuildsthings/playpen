@@ -104,9 +104,9 @@ pub(crate) fn text(facts: &Facts) -> String {
             "- **Tools:** besides the usual ones, these packages are installed: {}.\n",
             facts.tools.join(", ")
         );
-        if facts.tools.iter().any(|tool| tool.starts_with("npm:")) {
-            out += "  The `npm:` ones are installed globally: their commands are on the PATH, so run\n  \
-                    those instead of `npx`. `npm ls -g` lists them.\n";
+        if facts.tools.iter().any(|tool| tool.contains(':')) {
+            out += "  The `npm:` and `pip:` ones are installed globally: their commands are on the\n  \
+                    PATH, so run those instead of `npx` or `pip install`.\n";
         }
     }
     if facts.tasks {
@@ -178,7 +178,7 @@ mod tests {
         assert!(!full.contains("read-only"));
         assert!(full.contains("git/commits") && !plain.contains("git/commits"));
         assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
-        assert!(!full.contains("npm ls -g"));
+        assert!(!full.contains("installed globally"));
         let scratch = text(&Facts {
             repo: None,
             repos: &[],
