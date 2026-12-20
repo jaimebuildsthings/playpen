@@ -129,27 +129,27 @@ fn summary_rows(run: &Summary) -> Vec<ui::Row> {
         ],
         Workspace::Folder(folder) => [
             Row::new("Workspace", folder.display().to_string()),
-            Row::new("Persistence", "kept, in that folder"),
+            Row::safe("Persistence", "kept, in that folder"),
         ],
         Workspace::Repo(root) => [
             Row::new("Workspace", root.display().to_string()),
-            Row::new("Persistence", "kept, in the repo"),
+            Row::safe("Persistence", "kept, in the repo"),
         ],
         Workspace::Org(root, repos) => [
             Row::new("Workspace", format!("{} (repos: {})", root.display(), repos.join(", "))),
-            Row::new("Persistence", "kept, in the repos"),
+            Row::safe("Persistence", "kept, in the repos"),
         ],
     });
     rows.push(if run.internet {
         Row::risky("Network", "INTERNET: the public internet")
     } else if run.cloud {
-        Row::new("Network", format!("the {} API only", run.provider))
+        Row::safe("Network", format!("the {} API only", run.provider))
     } else {
-        Row::new("Network", format!("OFFLINE: {} on this Mac only", run.provider))
+        Row::safe("Network", format!("OFFLINE: {} on this Mac only", run.provider))
     });
     rows.push(match run.github {
         Some(repo) => Row::risky("GitHub", format!("ON: can push to {repo}")),
-        None => Row::new("GitHub", "off"),
+        None => Row::safe("GitHub", "off"),
     });
     if !run.packages.is_empty() {
         rows.push(Row::new("Packages", run.packages.join(", ")));
@@ -572,7 +572,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             ));
         }
     }
-    ui::summary(&rows);
+    ui::summary(&format!("{what} · {provider_name} / {model}"), &rows);
     let rebasing_before = git_dirs.iter().any(|dir| rebasing(dir));
 
     let step = ui::Step::start("checking the Podman machine");
@@ -802,6 +802,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 mod tests {
     use super::{summary_rows, warnings, Summary, Workspace};
     use crate::secrets::Hidden;
+    use crate::ui::Tone;
     use std::path::Path;
 
     fn summary(workspace: Workspace) -> Summary {
@@ -822,11 +823,19 @@ mod tests {
         }
     }
 
-    /// Each row as `label: value`, with `!` after the label of a risky one.
+    /// Each row as `label: value`, with `+` after the label of a safe one
+    /// and `!` after a risky one.
     fn lines(run: &Summary) -> Vec<String> {
         summary_rows(run)
             .iter()
-            .map(|row| format!("{}{}: {}", row.label, if row.risky { "!" } else { "" }, row.value))
+            .map(|row| {
+                let mark = match row.tone {
+                    Tone::Plain => "",
+                    Tone::Safe => "+",
+                    Tone::Risky => "!",
+                };
+                format!("{}{mark}: {}", row.label, row.value)
+            })
             .collect()
     }
 
@@ -839,16 +848,16 @@ mod tests {
                 "Harness: pi",
                 "Model: llamacpp / m",
                 "Workspace: /r",
-                "Persistence: kept, in the repo",
-                "Network: OFFLINE: llamacpp on this Mac only",
-                "GitHub: off",
+                "Persistence+: kept, in the repo",
+                "Network+: OFFLINE: llamacpp on this Mac only",
+                "GitHub+: off",
                 "Hidden: no secret files found",
             ]
         );
         let scratch = lines(&summary(Workspace::Scratch));
         assert!(scratch.contains(&"Persistence!: NONE: the work is lost when the run ends".to_string()));
         assert!(lines(&summary(Workspace::Folder(Path::new("/n"))))
-            .contains(&"Persistence: kept, in that folder".to_string()));
+            .contains(&"Persistence+: kept, in that folder".to_string()));
         let risky = lines(&Summary {
             internet: true,
             github: Some("o/r"),
@@ -865,7 +874,7 @@ mod tests {
         });
         assert!(cloud.contains(&"Workspace: /o (repos: a, b)".to_string()), "{cloud:?}");
         assert!(
-            cloud.contains(&"Network: the llamacpp API only".to_string()),
+            cloud.contains(&"Network+: the llamacpp API only".to_string()),
             "{cloud:?}"
         );
     }
