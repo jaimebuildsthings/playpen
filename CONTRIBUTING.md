@@ -23,7 +23,13 @@ cargo test --manifest-path file-fence/Cargo.toml
 cargo test --test container
 ```
 
-CI runs all of these on every pull request.
+CI runs every test on every pull request, and shellcheck on the scripts. It
+does not run `cargo fmt` or `cargo clippy`: run those yourself.
+
+`./coverage.sh` runs the tests that need no container and prints line
+coverage per crate. It needs `rustup component add llvm-tools` and
+`cargo install cargo-llvm-cov`. The fence itself is only built, and counted, on
+Linux.
 
 ## Pull requests
 

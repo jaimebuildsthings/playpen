@@ -1,8 +1,8 @@
 # file-fence
 
 A passthrough filesystem that hides files. It serves the repo to the agent
-at `/workspace/<repo name>`; every file request from any program in the container goes
-through it, and there is no other path to the repo.
+at `/workspace/<repo name>`; every file request from any program in the
+container goes through it, and there is no other path to the repo.
 
 Why not just mount empty files over the secrets: a mount covers one exact
 name, and a Mac disk also answers to other spellings (`.ENV` opens `.env`).
@@ -68,8 +68,20 @@ the gateway, for a pane with another agent. `pen` starts that agent with
 ## Config (`/playpen.json`)
 
 ```json
-{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "shown": [{ "path": "hidden file to show", "sha256": "…of its content…" }], "swap": ["node_modules"], "cwd": "sub/folder", "git_work": false, "git_roots": [], "task_command": ["pi"] }
+{
+  "patterns": "…one per line…",
+  "hidden": ["paths hidden at launch"],
+  "mount": "/workspace/repo-name",
+  "shown": [{ "path": "hidden file to show", "sha256": "…of its content…" }],
+  "swap": ["node_modules"],
+  "cwd": "sub/folder",
+  "git_work": false,
+  "git_roots": [],
+  "task_command": ["pi"]
+}
 ```
+
+Only `patterns` and `hidden` are required; `mount` defaults to `/workspace`.
 
 ## Limits
 
