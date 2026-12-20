@@ -415,8 +415,19 @@ fn start_fake_github() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut request = Vec::new();
             let mut buffer = [0u8; 4096];
-            // Headers are enough: the one body sent is not looked at.
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            // All of it, body included: closing with some unread resets the
+            // connection, and the answer can be lost.
+            let complete = |request: &[u8]| {
+                let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    return false;
+                };
+                let head = text(&request[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok());
+                request.len() >= end + 4 + length.unwrap_or(0usize)
+            };
+            while !complete(&request) {
                 match stream.read(&mut buffer) {
                     Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
                     _ => break,
