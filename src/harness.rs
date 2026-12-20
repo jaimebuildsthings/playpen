@@ -1,11 +1,11 @@
 //! Harnesses (harnesses/<name>/harness.toml): how to start an agent.
 
 use crate::error::{fail, Res};
-use crate::SELF_ROOT;
+use crate::paths::self_root;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// What a harness may declare. Nothing here can touch mounts or the network.
 #[derive(Deserialize)]
@@ -31,11 +31,11 @@ pub(crate) struct ConfigFile {
 }
 
 pub(crate) fn harness_dir(name: &str) -> PathBuf {
-    Path::new(SELF_ROOT).join("harnesses").join(name)
+    self_root().join("harnesses").join(name)
 }
 
 pub(crate) fn harness_names() -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(Path::new(SELF_ROOT).join("harnesses"))
+    let mut names: Vec<String> = fs::read_dir(self_root().join("harnesses"))
         .into_iter()
         .flatten()
         .flatten()

@@ -2,14 +2,12 @@
 
 use crate::config::Conf;
 use crate::error::{fail, Fail, Res};
-use crate::paths::config_file;
-use crate::SELF_ROOT;
+use crate::paths::{config_file, self_root};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -111,7 +109,7 @@ fn default_input() -> Vec<String> {
 }
 
 pub(crate) fn load_providers() -> Res<Providers> {
-    let path = Path::new(SELF_ROOT).join("providers.toml");
+    let path = self_root().join("providers.toml");
     let text = fs::read_to_string(&path).map_err(|e| fail!("Cannot read {}: {e}", path.display()))?;
     let providers: Providers = toml::from_str(&text).map_err(|e| fail!("{}: {e}", path.display()))?;
     match providers.providers.get(&providers.default) {

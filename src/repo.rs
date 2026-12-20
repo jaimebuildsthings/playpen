@@ -3,8 +3,8 @@
 
 use crate::config::{code_root, Conf};
 use crate::error::{fail, Res};
-use crate::paths::{config_dir, config_file, data_dir, expand, home, real};
-use crate::{hex, secrets, SELF_ROOT};
+use crate::paths::{config_dir, config_file, data_dir, expand, home, real, self_root};
+use crate::{hex, secrets};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -113,7 +113,7 @@ pub(crate) fn check_persist_folder(folder: &Path, home: &Path) -> Res<()> {
 
 /// playpen's own repo and the protected ones.
 fn guarded(conf: &Conf) -> Vec<(&'static str, PathBuf)> {
-    let mut guarded = vec![("playpen's own repo", PathBuf::from(SELF_ROOT))];
+    let mut guarded = vec![("playpen's own repo", self_root().to_path_buf())];
     let protect = conf.get("protect").map_or("", String::as_str);
     guarded.extend(
         protect
@@ -571,7 +571,7 @@ mod tests {
         check_repo(Path::new("/srv/work/project"), &conf).unwrap();
         check_repo(Path::new("/elsewhere/project"), &conf).unwrap();
         assert!(check_repo(Path::new("/srv/work/a"), &conf).is_err());
-        assert!(check_repo(Path::new(SELF_ROOT), &conf).is_err());
+        assert!(check_repo(self_root(), &conf).is_err());
         // A repo that holds playpen's own config (such as the home folder) is refused.
         assert!(check_repo(&real(&home()), &conf).is_err());
     }
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn own_repo_is_always_refused() {
-        let me = PathBuf::from(SELF_ROOT);
+        let me = self_root().to_path_buf();
         let parent = me.parent().unwrap();
         let conf = conf(&[("root", parent.parent().unwrap().to_str().unwrap())]);
         check_repo(&parent.join("some-other-project"), &conf).unwrap();
