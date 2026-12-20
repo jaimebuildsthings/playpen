@@ -2,7 +2,9 @@
 ARG BASE
 FROM $BASE
 # Latest Pi at build time; `pen build pi` rebuilds to update it.
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest \
+    && rm -rf /root/.npm
 # Pi packages from the `pi.packages` setting, such as npm:pi-subagents.
 ARG PACKAGES=""
-RUN for package in $PACKAGES; do pi install "$package" || exit 1; done
+RUN for package in $PACKAGES; do pi install "$package" || exit 1; done \
+    && rm -rf /root/.npm
