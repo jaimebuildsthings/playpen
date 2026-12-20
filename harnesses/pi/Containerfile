@@ -18,4 +18,6 @@ RUN if [ -n "$TOOLS" ]; then \
       && apt-get install -y --no-install-recommends $TOOLS \
       && rm -rf /var/lib/apt/lists/*; \
     fi
+# The fence is mounted here. Not every Podman makes the folder for WORKDIR.
+RUN mkdir -p /workspace
 WORKDIR /workspace

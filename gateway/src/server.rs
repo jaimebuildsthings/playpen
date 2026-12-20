@@ -98,6 +98,7 @@ mod tests {
         let upstream = match TcpListener::bind("127.0.0.1:0").await {
             Ok(listener) => listener,
             Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "cannot open local sockets: {e}");
                 eprintln!("NOT RUN: cannot open local sockets here ({e})");
                 return None;
             }
@@ -205,7 +206,10 @@ mod tests {
         .await
         {
             Ok(addrs) => assert_eq!(addrs.len(), 1),
-            Err(e) => eprintln!("NOT RUN: cannot open local sockets here ({e})"),
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "cannot open local sockets: {e}");
+                eprintln!("NOT RUN: cannot open local sockets here ({e})");
+            }
         }
     }
 

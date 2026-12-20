@@ -10,7 +10,7 @@ A harness folder holds:
   (space-separated, from the `<name>.packages` setting). Install the
   system packages named in the `TOOLS` build argument (space-separated,
   from the `tools` setting) too. `pen --shell`
-  needs `bash` in it. Any `ENTRYPOINT` is ignored.
+  needs `bash` in it. The image must have a `/workspace` folder. Any `ENTRYPOINT` is ignored.
 - `harness.toml`: how to start the agent (below).
 - One template per config file the agent needs.
 

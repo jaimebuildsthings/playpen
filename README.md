@@ -2,6 +2,8 @@
 
 # playpen
 
+![coverage](../../raw/badges/coverage.svg)
+
 `pen` runs a coding agent in a locked-down container on the current git repo.
 
 ## Setup
@@ -112,8 +114,20 @@ own, set up once:
 4. `pen config github.app <the app's client ID>` and
    `pen config github.key op://vault/item/field`.
 
-The repo's `origin` must be on github.com. Commits are made under your git
-name and email, unsigned.
+The repo's `origin` must be on github.com. There is no signing key in the
+sandbox, so the agent is told to publish its commits through GitHub's API:
+GitHub signs those as the App, and they show as verified. A plain `git push`
+still works, with unsigned commits under your git name and email.
+
+## Several repos
+
+`pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
+repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
+path. A protected repo inside it is kept out: hidden like a secret, and listed at
+launch. Every repo's hide patterns apply
+to the whole folder. With `--github` the one token covers the repos found
+there, which must share one GitHub owner; one without a GitHub `origin` is
+left out. The agent can't create new repos (`git init`, `git clone`).
 
 ## Several repos
 
@@ -200,9 +214,14 @@ Neither needs a rebuild, and neither can loosen the isolation.
 
 ```sh
 # no container
-cargo test --bins --test cli
+cargo test --bins --test cli --test launch
 cargo test --manifest-path gateway/Cargo.toml
 cargo test --manifest-path file-fence/Cargo.toml
 # needs the machine
 cargo test --test container
 ```
+
+`./coverage.sh` runs the ones that need no container and prints line coverage
+per crate. It needs `rustup component add llvm-tools` and
+`cargo install cargo-llvm-cov`. The fence itself is only built, and counted, on
+Linux. Every pull request runs all the tests.
