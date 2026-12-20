@@ -151,7 +151,7 @@ fn a_planted_nested_git_folder_cannot_redirect_the_repo() {
 #[test]
 fn refuses_a_missing_persist_folder() {
     let (dir, conf) = setup("persist", "");
-    let out = pen(&dir, &conf, &["scratch", "--persist=/no/such/playpen-scratch"]);
+    let out = pen(&dir, &conf, &["--scratch", "--persist=/no/such/playpen-scratch"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("not an existing folder"), "{}", stderr(&out));
 }
@@ -386,7 +386,7 @@ fn the_provider_setting_goes_with_the_default_harness() {
 fn github_needs_a_repo_and_an_app() {
     let (dir, conf) = setup("github", "");
     git_init(&dir);
-    let out = pen(&dir, &conf, &["scratch", "--github"]);
+    let out = pen(&dir, &conf, &["--scratch", "--github"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("--github needs a git repo"), "{}", stderr(&out));
     // Settings alone are accepted; nothing is asked of GitHub by `pen config`.
@@ -422,7 +422,7 @@ fn org_takes_a_folder_of_repos_and_nothing_else() {
         (&["--org", "empty"], "no git repos directly inside"),
         (&["--org", "repo"], "is itself a git repo"),
         (&["--org", "/"], "is not a folder under"),
-        (&["scratch", "--org", "empty"], "don't go together"),
+        (&["--scratch", "--org", "empty"], "don't go together"),
     ] {
         let out = pen(&repo, &conf, args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");

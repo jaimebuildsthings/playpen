@@ -63,8 +63,8 @@ pen --org=acme                  # every repo in <root>/acme at once (or a path)
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
 pen --video                     # add the tool group `tools.video` (see Config)
-pen scratch                     # no repo, from any folder; nothing is kept
-pen scratch --persist=~/notes   # same, working in that folder
+pen --scratch                   # no repo, from any folder; nothing is kept
+pen --scratch --persist=~/notes # same, working in that folder
 pen build [--video]             # rebuild the images (updates the harness)
 pen hide [--global] '*.tfvars'  # hide more files, here or everywhere
 pen hidden                      # show what is hidden in this repo
