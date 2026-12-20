@@ -618,6 +618,8 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         .args(["--cap-drop=all", "--cap-add=SYS_ADMIN,SETPCAP", "--device", "/dev/fuse"])
         .args(["--security-opt=no-new-privileges", "--http-proxy=false"])
         .args(["--network", &net])
+        // No search domains copied from the host: they can name the user's network.
+        .arg("--dns-search=.")
         .args(["--add-host", &format!("{GATEWAY_HOST}:{gateway_ip}")])
         .args(["--workdir", "/"])
         .args(["--mount", &format!("type=image,src={},dst=/playpen", images.fence)])

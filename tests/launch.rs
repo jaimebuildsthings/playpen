@@ -221,6 +221,8 @@ fn the_agent_container_gets_the_isolation_and_nothing_more() {
         "--cap-add=SYS_ADMIN,SETPCAP",
         "--security-opt=no-new-privileges",
         "--http-proxy=false",
+        // No search domains from the host, which can name the user's network.
+        "--dns-search=.",
     ] {
         assert!(agent.has(flag), "{flag} is missing: {:?}", agent.args);
     }
@@ -244,6 +246,7 @@ fn the_agent_container_gets_the_isolation_and_nothing_more() {
                 "--http-proxy",
                 "--network",
                 "--add-host",
+                "--dns-search",
                 "--workdir",
                 "--mount",
                 "--entrypoint",
