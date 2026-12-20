@@ -875,9 +875,19 @@ ls | grep -q late.pem && echo "REACHED listed later" || echo "blocked listed lat
         assert!(stdout.contains(line), "{line}: {stdout}\n{stderr}");
     }
     assert!(!stdout.contains(MARK), "{stdout}");
+    assert!(stderr.contains("3 committed, unchanged"), "{stderr}");
+    // `pen hidden` names them; the launch summary only counts them.
+    let hidden = Command::new(PEN)
+        .arg("hidden")
+        .current_dir(&sandbox.repo)
+        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
+        .env("PLAYPEN_DATA_DIR", &sandbox.data)
+        .output()
+        .unwrap();
+    let listing = text(&hidden.stderr);
     assert!(
-        stderr.contains("committed and unchanged (3)") && stderr.contains("  deploy/secrets/app.enc.yaml"),
-        "{stderr}"
+        listing.contains("committed and unchanged (3)") && listing.contains("  deploy/secrets/app.enc.yaml"),
+        "{listing}"
     );
     for rel in secrets {
         assert_eq!(fs::read_to_string(repo.join(rel)).unwrap(), format!("{MARK} {rel}"));
