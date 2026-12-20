@@ -404,7 +404,7 @@ fn the_fence_is_told_what_to_hide() {
 #[test]
 fn scratch_is_given_nothing_from_this_machine() {
     let bench = Bench::new("scratch");
-    let out = bench.pen(&["scratch", "--openrouter"]);
+    let out = bench.pen(&["--scratch", "--openrouter"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let agent = bench.started().2.unwrap();
     assert!(
@@ -444,7 +444,7 @@ fn podman_build_output_shows_only_on_failure_or_with_verbose() {
 #[test]
 fn warnings_come_last_before_the_agent_starts() {
     let bench = Bench::new("warnings");
-    let out = bench.pen(&["scratch", "--openrouter", "--internet"]);
+    let out = bench.pen(&["--scratch", "--openrouter", "--internet"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stderr(&out);
     let lost = text.find("WARNING: your work will be lost").expect(&text);
@@ -575,7 +575,7 @@ fn persist_refuses_what_a_repo_run_would() {
         (outer, "contains playpen's own repo or a protected repo"),
         (PathBuf::from(env!("CARGO_MANIFEST_DIR")), "playpen's own repo"),
     ] {
-        let out = bench.pen(&["scratch", "--openrouter", &format!("--persist={}", folder.display())]);
+        let out = bench.pen(&["--scratch", "--openrouter", &format!("--persist={}", folder.display())]);
         bench.assert_nothing_started(&out, message);
     }
     assert!(bench.calls().is_empty());

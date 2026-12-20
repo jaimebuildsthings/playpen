@@ -3,6 +3,7 @@ ARG BASE
 FROM $BASE
 # Latest Claude Code at build time; `pen build claude` rebuilds to update it.
 # Its install script links the binary into place, so scripts stay on.
-RUN npm install -g @anthropic-ai/claude-code@latest && claude --version
+RUN npm install -g @anthropic-ai/claude-code@latest && claude --version \
+    && rm -rf /root/.npm
 # Unused: this harness has no add-on packages.
 ARG PACKAGES=""

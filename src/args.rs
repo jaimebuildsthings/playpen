@@ -20,7 +20,7 @@ pub(crate) struct Opts {
     pub(crate) shell: bool,
     /// Work in an empty scratch space instead of a git repo.
     pub(crate) scratch: bool,
-    /// With `scratch`: the folder to work in, so the work is kept.
+    /// With `--scratch`: the folder to work in, so the work is kept.
     pub(crate) persist: Option<String>,
     pub(crate) passthrough: Vec<String>,
     /// The tool groups (`tools.<group>`) to add to the image for this run.
@@ -71,7 +71,7 @@ fn chosen_groups(matches: &ArgMatches, groups: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The arguments `pen` and `pen scratch` share.
+/// The arguments of a run.
 fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Vec<Arg> {
     let flag = |name: &'static str, help: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(help);
     let flags = providers.iter().map(|name| {
@@ -96,6 +96,12 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
         .value_name("FOLDER")
         .value_parser(NonEmptyStringValueParser::new())
         .help("Work on every repo in FOLDER (a name under `root`, or a path) at once");
+    let persist = Arg::new("persist")
+        .long("persist")
+        .value_name("FOLDER")
+        .value_parser(NonEmptyStringValueParser::new())
+        .requires("scratch")
+        .help("With --scratch: work in FOLDER, so files and chat history are kept");
     let passthrough = Arg::new("harness_args")
         .value_name("HARNESS ARGS")
         .num_args(0..)
@@ -109,6 +115,11 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
             flag("github", "Let the agent commit, push and use `gh` on this repo"),
             flag("rebuild", "Rebuild the images first"),
             flag("shell", "Start bash in the same sandbox instead of the harness"),
+            flag(
+                "scratch",
+                "Work in an empty scratch space, from any folder; nothing is kept",
+            ),
+            persist,
             org,
             passthrough,
         ])
@@ -118,11 +129,6 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
 
 fn command(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Command {
     let run = run_args(harnesses, providers, local, groups);
-    let persist = Arg::new("persist")
-        .long("persist")
-        .value_name("FOLDER")
-        .value_parser(NonEmptyStringValueParser::new())
-        .help("Work in FOLDER, so files and chat history are kept");
     let built = Arg::new("harness")
         .value_name("HARNESS")
         .num_args(0..)
@@ -154,12 +160,6 @@ fn command(harnesses: &[String], providers: &[String], local: &str, groups: &[St
         .arg(verbose)
         .args(&run)
         .args_conflicts_with_subcommands(true)
-        .subcommand(
-            Command::new("scratch")
-                .about("The same in an empty scratch space, from any folder; nothing is kept")
-                .args(&run)
-                .arg(persist),
-        )
         .subcommand(
             Command::new("build")
                 .about("Rebuild the images (updates the harness)")
@@ -199,13 +199,8 @@ pub(crate) fn builtin_names() -> Vec<String> {
     let mut command = command(&[], &[], "", &[]);
     command.build();
     let flags = command.get_arguments().filter_map(Arg::get_long).map(str::to_string);
-    let scratch = command
-        .find_subcommand("scratch")
-        .into_iter()
-        .flat_map(|sub| sub.get_arguments().filter_map(Arg::get_long))
-        .map(str::to_string);
     let subcommands = command.get_subcommands().map(|sub| sub.get_name().to_string());
-    flags.chain(scratch).chain(subcommands).collect()
+    flags.chain(subcommands).collect()
 }
 
 fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], groups: &[String]) -> Opts {
@@ -221,9 +216,10 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], gr
         org: matches.get_one::<String>("org").cloned(),
         rebuild: matches.get_flag("rebuild"),
         shell: matches.get_flag("shell"),
+        scratch: matches.get_flag("scratch"),
+        persist: matches.get_one::<String>("persist").cloned(),
         passthrough: strings(matches, "harness_args"),
         groups: chosen_groups(matches, groups),
-        ..Opts::default()
     };
     // `--openrouter pi`: the harness was read as the model.
     if opts.harness.is_none() && opts.model.as_ref().is_some_and(|model| harnesses.contains(model)) {
@@ -269,11 +265,6 @@ pub(crate) fn parse(
             value: sub.get_one::<String>("value").cloned(),
             unset: sub.get_flag("unset"),
         },
-        Some(("scratch", sub)) => Cli::Run(Opts {
-            scratch: true,
-            persist: sub.get_one::<String>("persist").cloned(),
-            ..run_opts(sub, harnesses, providers, groups)
-        }),
         _ => Cli::Run(run_opts(&matches, harnesses, providers, groups)),
     };
     Ok((cli, verbose))
@@ -340,7 +331,7 @@ mod tests {
     fn tool_group_flags() {
         assert!(run(&[]).groups.is_empty());
         assert_eq!(run(&["--web-2", "--video"]).groups, ["video", "web-2"]);
-        assert_eq!(run(&["scratch", "--video"]).groups, ["video"]);
+        assert_eq!(run(&["--scratch", "--video"]).groups, ["video"]);
         assert!(run(&["pi", "--", "--video"]).groups.is_empty());
         assert!(matches!(cli(&["build", "--video", "pi"]),
                          Ok(Cli::Build { harnesses, groups }) if harnesses == ["pi"] && groups == ["video"]));
@@ -357,13 +348,15 @@ mod tests {
     }
 
     #[test]
-    fn scratch_command() {
-        let opts = run(&["scratch", "pi"]);
-        assert!(opts.scratch && opts.persist.is_none());
-        assert_eq!(opts.harness.as_deref(), Some("pi"));
-        assert!(!run(&["pi", "--", "scratch"]).scratch);
-        assert_eq!(run(&["scratch", "--persist=/a b"]).persist.as_deref(), Some("/a b"));
-        let opts = run(&["scratch", "--internet", "--persist", "/x", "--", "-c"]);
+    fn scratch_flag() {
+        for args in [&["--scratch", "pi"][..], &["pi", "--scratch"]] {
+            let opts = run(args);
+            assert!(opts.scratch && opts.persist.is_none(), "{args:?}");
+            assert_eq!(opts.harness.as_deref(), Some("pi"), "{args:?}");
+        }
+        assert!(!run(&["pi", "--", "--scratch"]).scratch);
+        assert_eq!(run(&["--scratch", "--persist=/a b"]).persist.as_deref(), Some("/a b"));
+        let opts = run(&["--persist", "/x", "--internet", "--scratch", "--", "-c"]);
         assert!(opts.internet);
         assert_eq!(opts.persist.as_deref(), Some("/x"));
         assert_eq!(opts.passthrough, ["-c"]);
@@ -376,7 +369,7 @@ mod tests {
             parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama", &[]).map(|(_, verbose)| verbose)
         };
         assert!(!verbose(&[]).unwrap());
-        for args in [&["-v"][..], &["--verbose", "pi"], &["scratch", "-v"], &["build", "-v"]] {
+        for args in [&["-v"][..], &["--verbose", "pi"], &["--scratch", "-v"], &["build", "-v"]] {
             assert!(verbose(args).unwrap(), "{args:?}");
         }
         assert!(!verbose(&["pi", "--", "-v"]).unwrap());
@@ -425,10 +418,11 @@ mod tests {
             &["--openrouter", "--openrouter"],
             &["--openrouter="],
             &["--persist=/x"],
-            &["scratch", "--persist"],
-            &["scratch", "--persist="],
+            &["pi", "--persist=/x"],
+            &["--scratch", "--persist"],
+            &["--scratch", "--persist="],
+            &["scratch"],
             &["pi", "scratch"],
-            &["--scratch"],
             &["--video=x"],
             &["--pentesting"],
             &["build", "nope"],
