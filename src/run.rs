@@ -59,7 +59,7 @@ impl Drop for Cleanup {
         for suffix in ["net", "out"] {
             quiet(podman(&self.conn).args(["network", "rm", "-f", &format!("{}-{suffix}", self.run_name)]));
         }
-        // The last two exist only for `pen scratch` without --persist.
+        // The last two exist only for `--scratch` without --persist.
         for suffix in ["files", "scratch", "history"] {
             quiet(podman(&self.conn).args(["volume", "rm", "-f", &format!("{}-{suffix}", self.run_name)]));
         }
@@ -255,11 +255,11 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let conn = config::connection(conf);
 
     let cwd = real(&std::env::current_dir().map_err(|e| fail!("Cannot find the current folder: {e}"))?);
-    // What the agent works on: a git repo, or with `pen scratch` either the
+    // What the agent works on: a git repo, or with `--scratch` either the
     // --persist folder or a volume that is removed when the run ends.
     let on_volume = opts.scratch && opts.persist.is_none();
     if opts.org.is_some() && opts.scratch {
-        return Err(fail!("--org and `pen scratch` don't go together."));
+        return Err(fail!("--org and --scratch don't go together."));
     }
     // With --org: a folder of repos, all of them given to the agent at once.
     // Protected repos in it are kept out: hidden like secrets.
@@ -308,7 +308,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         org_repos.iter().map(|name| root.join(name)).collect()
     };
     if opts.github && opts.scratch {
-        return Err(fail!("--github needs a git repo; `pen scratch` has none."));
+        return Err(fail!("--github needs a git repo; --scratch has none."));
     }
     let harness = load_harness(&harness_name)?;
     // A volume can't be looked through from here; the fence still hides by name.
