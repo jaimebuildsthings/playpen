@@ -18,7 +18,9 @@ name, and a Mac disk also answers to other spellings (`.ENV` opens `.env`).
   device and inode, so a hard link or symlink to one doesn't work.
 - **Shown files are the exception.** A file named in `shown` is visible
   whatever the patterns say, along with the folders on the way to it. Nothing
-  else in those folders is, and they can't be moved or removed.
+  else in those folders is, and they can't be moved or removed. A shown file
+  is read-only, must hold what its `sha256` says at the start, and is hidden
+  again as soon as its size, times or identity change.
 - **`.git` is read-only**, at any depth, and no new `.git` can be created.
   With `git_work` the repo's own `.git` is writable, apart from what git
   runs or obeys: `hooks`, and `config`, which may only gain branches and
@@ -61,7 +63,7 @@ the gateway, for a pane with another agent. `pen` starts that agent with
 ## Config (`/playpen.json`)
 
 ```json
-{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "shown": ["hidden files to show"], "cwd": "sub/folder", "git_work": false, "git_roots": [], "task_command": ["pi"] }
+{ "patterns": "…one per line…", "hidden": ["paths hidden at launch"], "shown": [{ "path": "hidden file to show", "sha256": "…of its content…" }], "cwd": "sub/folder", "git_work": false, "git_roots": [], "task_command": ["pi"] }
 ```
 
 ## Limits

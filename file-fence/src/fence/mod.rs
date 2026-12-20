@@ -6,7 +6,9 @@
 //!   - a name must be spelled exactly as the real folder lists it, so another
 //!     capitalisation of a name does not exist here even if the Mac accepts it;
 //!   - no part of a path is ever followed through a symlink by this process;
-//!   - a hidden file is refused by name and by identity (device and inode).
+//!   - a hidden file is refused by name and by identity (device and inode);
+//!   - a file shown by exception is read-only, and shown only while it is
+//!     the file checked at the start, unchanged.
 //!
 //! This file holds the fence and the checks. The rest is split by job:
 //!   - `ops`: the operations, each one checked and then carried out;
@@ -24,8 +26,11 @@ mod tables;
 use crate::policy::{valid_name, Policy};
 use attr::{attr, identity, is_kind};
 use fuser::{Errno, FileAttr, FileHandle, INodeNo};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
+use std::fs::File;
+use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard};
 use sys::{cstring, open_exact, open_folder, read_folder, stat_at, Res};
@@ -37,7 +42,61 @@ pub(crate) struct Fence {
     /// Files and folders hidden when the run started, by device and inode,
     /// so that no other name for them works either.
     hidden_ids: HashSet<(u64, u64)>,
+    /// The files shown by exception, by path in lower case, as they were
+    /// when their content was checked at the start.
+    shown_files: HashMap<String, FileStamp>,
+    /// The hidden folders opened up for them, by path in lower case.
+    shown_dirs: HashMap<String, (u64, u64)>,
+    /// The open handles on shown files: each read is checked against the stamp.
+    guarded: Mutex<HashMap<u64, FileStamp>>,
     tables: Mutex<Tables>,
+}
+
+/// What tells a file from every other, and from itself once anything about
+/// it changed: device, inode, size, and the times of the last change to its
+/// content and to anything else.
+type FileStamp = (u64, u64, i64, i64, i64, i64, i64);
+
+fn file_stamp(stat: &libc::stat) -> FileStamp {
+    (
+        stat.st_dev as u64,
+        stat.st_ino as u64,
+        stat.st_size as i64,
+        stat.st_mtime as i64,
+        stat.st_mtime_nsec as i64,
+        stat.st_ctime as i64,
+        stat.st_ctime_nsec as i64,
+    )
+}
+
+/// A stamp and an identity no file has: for a path named twice with different files.
+const NO_FILE: FileStamp = (u64::MAX, u64::MAX, -1, -1, -1, -1, -1);
+const NO_FOLDER: (u64, u64) = (u64::MAX, u64::MAX);
+
+/// A larger file is not shown: it is read whole to be checked.
+const SHOWN_LIMIT: u64 = 4 << 20;
+
+/// The stamp of the regular file at `rel`, if it holds what `sha256` says
+/// and did not change while it was read.
+fn checked(root: &OwnedFd, rel: &str, sha256: &str) -> Option<FileStamp> {
+    let (folder, name) = split(rel);
+    let folder = open_folder(root.as_raw_fd(), folder).ok()?;
+    let exact = open_exact(folder.as_raw_fd(), &cstring(name).ok()?).ok()?;
+    let before = stat_at(exact.as_raw_fd(), c"").ok()?;
+    if !is_kind(&before, libc::S_IFREG) || before.st_size as u64 > SHOWN_LIMIT {
+        return None;
+    }
+    let mut content = Vec::new();
+    File::from(sys::reopen(&exact, libc::O_RDONLY | libc::O_CLOEXEC).ok()?)
+        .take(SHOWN_LIMIT + 1)
+        .read_to_end(&mut content)
+        .ok()?;
+    let after = stat_at(exact.as_raw_fd(), c"").ok()?;
+    let digest: String = Sha256::digest(&content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    (file_stamp(&before) == file_stamp(&after) && digest.eq_ignore_ascii_case(sha256)).then(|| file_stamp(&after))
 }
 
 /// An existing file or folder that passed every check.
@@ -70,7 +129,41 @@ fn split(rel: &str) -> (&str, &str) {
 
 impl Fence {
     /// `root`: the real repo. `hidden`: paths hidden when the run started.
-    pub(crate) fn new(root: OwnedFd, policy: Policy, hidden: &[String]) -> Fence {
+    /// `shown`: files to show by exception, each with the SHA-256 of what it
+    /// must hold. One that holds something else by now stays hidden.
+    pub(crate) fn new(root: OwnedFd, policy: Policy, hidden: &[String], shown: &[(String, String)]) -> Fence {
+        let mut shown_files: HashMap<String, FileStamp> = HashMap::new();
+        let mut shown_dirs: HashMap<String, (u64, u64)> = HashMap::new();
+        for (rel, sha256) in shown {
+            let rel = rel.trim_matches('/');
+            let Some(stamp) = checked(&root, rel, sha256) else {
+                continue;
+            };
+            // Two spellings of one path with different files behind them: neither is shown.
+            shown_files
+                .entry(rel.to_lowercase())
+                .and_modify(|known| {
+                    if *known != stamp {
+                        *known = NO_FILE;
+                    }
+                })
+                .or_insert(stamp);
+            for (slash, _) in rel.match_indices('/') {
+                let folder = &rel[..slash];
+                let Ok(stat) = open_folder(root.as_raw_fd(), folder).and_then(|fd| stat_at(fd.as_raw_fd(), c"")) else {
+                    continue;
+                };
+                let id = identity(&stat);
+                shown_dirs
+                    .entry(folder.to_lowercase())
+                    .and_modify(|known| {
+                        if *known != id {
+                            *known = NO_FOLDER;
+                        }
+                    })
+                    .or_insert(id);
+            }
+        }
         let mut hidden_ids = HashSet::new();
         for rel in hidden {
             let rel = rel.trim_matches('/');
@@ -89,6 +182,9 @@ impl Fence {
             root,
             policy,
             hidden_ids,
+            shown_files,
+            shown_dirs,
+            guarded: Mutex::new(HashMap::new()),
             tables: Mutex::new(Tables::new()),
         }
     }
@@ -139,7 +235,26 @@ impl Fence {
     }
 
     fn is_hidden(&self, rel: &str, stat: &libc::stat) -> bool {
-        self.policy.is_hidden(rel, is_kind(stat, libc::S_IFDIR)) || self.hidden_ids.contains(&identity(stat))
+        let is_dir = is_kind(stat, libc::S_IFDIR);
+        if self.policy.is_hidden(rel, is_dir) || self.hidden_ids.contains(&identity(stat)) {
+            return true;
+        }
+        if !self.policy.shown_only(rel, is_dir) {
+            return false;
+        }
+        // Visible by exception only: it must still be what was checked at
+        // the start. Anything else under that name is hidden.
+        let key = rel.to_lowercase();
+        if is_dir {
+            self.shown_dirs.get(&key) != Some(&identity(stat))
+        } else {
+            self.shown_files.get(&key) != Some(&file_stamp(stat))
+        }
+    }
+
+    /// The open handles on shown files, locked.
+    fn guarded(&self) -> MutexGuard<'_, HashMap<u64, FileStamp>> {
+        self.guarded.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// An existing node, checked again: it may have changed since it was looked up.
@@ -194,9 +309,11 @@ impl Fence {
         Ok(attr(&stat, ino))
     }
 
-    /// Refuse to change what git rules keep shut: see `Policy::locked`.
+    /// Refuse to change what git rules keep shut (see `Policy::locked`), and
+    /// a file shown by exception: that name is never changed, replaced,
+    /// removed or created.
     fn writable(&self, rel: &str) -> Res<()> {
-        if self.policy.locked(rel) {
+        if self.policy.locked(rel) || self.policy.shown_only(rel, false) {
             Err(Errno::EROFS)
         } else {
             Ok(())

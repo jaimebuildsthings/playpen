@@ -222,6 +222,76 @@ fn committed_and_unchanged_files_are_not_hidden() {
 }
 
 #[test]
+fn the_check_for_committed_files_cannot_be_turned_against_the_user() {
+    let git_in = |dir: &Path, args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", stderr(&done));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    let committed = |name: &str| {
+        let (dir, conf) = setup(name, "");
+        git_init(&dir);
+        std::fs::write(dir.join("site.pem"), "a public certificate").unwrap();
+        git_in(&dir, &["add", "-f", "."]);
+        git_in(&dir, &["commit", "-q", "-m", "first"]);
+        (dir, conf)
+    };
+
+    // A repo that keeps its history elsewhere: the agent could not read the
+    // file from history, so it stays hidden.
+    let (dir, conf) = committed("alternates");
+    assert!(stderr(&pen(&dir, &conf, &["hidden"])).contains("not hidden, as they are committed"));
+    std::fs::write(dir.join(".git/objects/info/alternates"), "/nonexistent\n").unwrap();
+    let out = stderr(&pen(&dir, &conf, &["hidden"]));
+    assert!(
+        !out.contains("not hidden, as they are committed") && out.contains("  site.pem"),
+        "{out}"
+    );
+
+    // A file too large to check stays hidden.
+    let (dir, conf) = committed("large");
+    std::fs::write(dir.join("big.pem"), vec![b'a'; (4 << 20) + 1]).unwrap();
+    git_in(&dir, &["add", "-f", "."]);
+    git_in(&dir, &["commit", "-q", "-m", "big"]);
+    let out = stderr(&pen(&dir, &conf, &["hidden"]));
+    let (hidden, shown) = out.split_once("not hidden, as they are committed").expect(&out);
+    assert!(
+        hidden.contains("  big.pem") && !shown.contains("big.pem") && shown.contains("  site.pem"),
+        "{out}"
+    );
+
+    // A repo set up to fetch missing objects with a program of its choosing:
+    // looking at its last commit must not run that program.
+    let (dir, conf) = committed("promisor");
+    let ran = dir.parent().unwrap().join("ran");
+    let tree = git_in(&dir, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::remove_file(dir.join(".git/objects").join(&tree[..2]).join(&tree[2..])).unwrap();
+    git_in(&dir, &["config", "extensions.partialClone", "origin"]);
+    git_in(&dir, &["config", "remote.origin.promisor", "true"]);
+    git_in(&dir, &["config", "remote.origin.url", "/nonexistent"]);
+    git_in(
+        &dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("touch {};", ran.display()),
+        ],
+    );
+    let out = stderr(&pen(&dir, &conf, &["hidden"]));
+    assert!(!ran.exists(), "the repo's program ran: {out}");
+    assert!(
+        !out.contains("not hidden, as they are committed") && out.contains("  site.pem"),
+        "{out}"
+    );
+}
+
+#[test]
 fn config_shows_and_changes_settings() {
     let (dir, conf) = setup("config", "# mine\nharness = pi # default\n");
     let run = |args: &[&str]| pen(&dir, &conf, args);

@@ -49,7 +49,7 @@ pub(crate) fn text(facts: &Facts) -> String {
     if facts.repo.is_some() {
         out += "  One that git tracks shows as deleted in `git status`. It is not: never stage\n  \
                 or commit such a deletion. Add files by name, not with `git add -A` or\n  \
-                `git commit -a`.\n";
+                `git commit -a`. One you can see cannot be changed.\n";
     }
     out += match (facts.internet, facts.github.is_some()) {
         (true, _) => {

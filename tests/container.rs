@@ -789,6 +789,7 @@ fn committed_files_are_shown_and_nothing_else_in_their_folders() {
     sandbox.make(".npmrc", Some("registry=https://example.test\n"));
     sandbox.make("deploy/secrets/app.enc.yaml", Some("encrypted\n"));
     sandbox.make("tpl/.env", Some("A=template\n"));
+    sandbox.make("late.pem", Some("public\n"));
     git(&["add", "-f", "."]);
     git(&["commit", "-q", "-m", "first"]);
     // Changed since the commit, never committed, and only staged.
@@ -820,11 +821,39 @@ mv deploy/secrets deploy/public 2>/dev/null && echo "REACHED moved folder" || ec
 mv deploy elsewhere 2>/dev/null && echo "REACHED moved parent" || echo "blocked moved parent"
 rm -rf deploy/secrets 2>/dev/null; [ -d deploy/secrets ] && echo "blocked removal" || echo "REACHED removal"
 git status --porcelain 2>/dev/null | grep -q "D .npmrc" && echo "REACHED npmrc looks deleted" || echo "blocked: npmrc is there for git"
-echo edited > .npmrc && echo "edit ok"
+{ echo edited > .npmrc; } 2>/dev/null && echo "REACHED edit" || echo "blocked edit"
+rm -f .npmrc 2>/dev/null; [ -f .npmrc ] && echo "blocked delete" || echo "REACHED delete"
+echo x > other.txt; mv other.txt .npmrc 2>/dev/null && echo "REACHED replace" || echo "blocked replace"
+ln -s . site2.pem 2>/dev/null && echo "REACHED secret-named link" || echo "blocked secret-named link"
+chmod 700 deploy/secrets 2>/dev/null && echo "REACHED folder mode" || echo "blocked folder mode"
+[ "$(cat .npmrc)" = "registry=https://example.test" ] && echo "npmrc still ok"
+# The Mac changes a shown file during the run: it must go away.
+[ "$(cat late.pem)" = "public" ] && echo "late ok"
+touch ready.txt
+i=0; while cat late.pem >/dev/null 2>&1 && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+cat late.pem 2>/dev/null && echo "REACHED changed later" || echo "blocked changed later"
+ls | grep -q late.pem && echo "REACHED listed later" || echo "blocked listed later"
 "#;
+    let (late, ready) = (repo.join("late.pem"), repo.join("ready.txt"));
+    let writer = std::thread::spawn(move || {
+        for _ in 0..1200 {
+            if ready.exists() {
+                fs::write(&late, format!("{MARK} late")).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
     let out = sandbox.pen(&[], script);
+    writer.join().unwrap();
     let (stdout, stderr) = assert_all_blocked(&out);
-    for line in ["npmrc ok", "enc ok", "edit ok", "listing: app.enc.yaml \n"] {
+    for line in [
+        "npmrc ok",
+        "enc ok",
+        "npmrc still ok",
+        "late ok",
+        "listing: app.enc.yaml \n",
+    ] {
         assert!(stdout.contains(line), "{line}: {stdout}\n{stderr}");
     }
     assert!(!stdout.contains(MARK), "{stdout}");

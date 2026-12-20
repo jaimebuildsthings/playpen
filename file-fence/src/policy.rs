@@ -140,7 +140,25 @@ impl Policy {
         if (is_dir && self.shown_dirs.contains(&lower)) || (!is_dir && self.shown.contains(&lower)) {
             return false;
         }
+        self.covered(rel, is_dir)
+    }
+
+    /// True if a rule or the launch list covers the path or a folder it is in.
+    fn covered(&self, rel: &str, is_dir: bool) -> bool {
         rel.match_indices('/').any(|(slash, _)| self.hit(&rel[..slash], true)) || self.hit(rel, is_dir)
+    }
+
+    /// True if the path is visible only as a shown file, or as a folder
+    /// opened up for one. Its name alone is not enough: the fence shows it
+    /// only while it is the very file or folder checked at the start, and
+    /// never lets the agent change it.
+    pub fn shown_only(&self, rel: &str, is_dir: bool) -> bool {
+        let lower = rel.to_lowercase();
+        if is_dir {
+            self.shown_dirs.contains(&lower) && self.covered(rel, true)
+        } else {
+            self.shown.contains(&lower)
+        }
     }
 
     /// True if this folder had something hidden in it when the run started,
@@ -352,6 +370,15 @@ mod tests {
             assert!(policy.holds_hidden(rel), "{rel}");
         }
         assert!(!policy.holds_hidden("src"));
+        // What is visible only by exception is known as such, in any spelling.
+        for rel in [".npmrc", ".NPMRC", "infra/secrets/app.enc.yaml"] {
+            assert!(policy.shown_only(rel, false), "{rel}");
+        }
+        for rel in ["infra/secrets", "Infra/Secrets", "store/vault"] {
+            assert!(policy.shown_only(rel, true), "{rel}");
+        }
+        assert!(!policy.shown_only("infra", true) && !policy.shown_only("store", true));
+        assert!(!policy.shown_only("readme.md", false) && !policy.shown_only("infra/secrets/real.key", false));
     }
 
     #[test]

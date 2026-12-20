@@ -29,10 +29,10 @@ struct Config {
     /// that the agent sees the project's name in its path.
     #[serde(default = "default_mount")]
     mount: String,
-    /// Files to show although a pattern covers them: `pen` found them
-    /// committed and unchanged.
+    /// Files to show, read-only, although a pattern covers them: `pen` found
+    /// them committed and unchanged.
     #[serde(default)]
-    shown: Vec<String>,
+    shown: Vec<ShownFile>,
     /// Folder to start in, relative to the repo root.
     #[serde(default)]
     cwd: String,
@@ -46,6 +46,13 @@ struct Config {
     /// What `enter` starts: the agent, for a task pane.
     #[serde(default)]
     task_command: Vec<String>,
+}
+
+/// A file to show, with the SHA-256 of what it held when `pen` checked it.
+#[derive(Deserialize)]
+struct ShownFile {
+    path: String,
+    sha256: String,
 }
 
 fn default_mount() -> String {
@@ -145,8 +152,9 @@ fn c(text: &str) -> CString {
 /// status.
 pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     let config = load(config_path)?;
+    let shown_paths: Vec<String> = config.shown.iter().map(|file| file.path.clone()).collect();
     let policy = Policy::new(&config.patterns, &config.hidden)?
-        .with_shown(&config.shown)
+        .with_shown(&shown_paths)
         .with_git_work(config.git_work)
         .with_git_roots(&config.git_roots);
     // Nothing else runs in this process yet, so changing its environment is safe.
@@ -157,7 +165,8 @@ pub(crate) fn run(config_path: &str, command: &[String]) -> Result<(), String> {
     remove_raw_mount()?;
     protect_process()?;
 
-    let fence = Fence::new(root, policy, &config.hidden);
+    let shown: Vec<(String, String)> = config.shown.into_iter().map(|file| (file.path, file.sha256)).collect();
+    let fence = Fence::new(root, policy, &config.hidden, &shown);
     let mut session_config = fuser::Config::default();
     session_config.acl = fuser::SessionACL::All;
     session_config.n_threads = Some(4);
