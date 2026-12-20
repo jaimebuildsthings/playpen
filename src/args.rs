@@ -14,6 +14,8 @@ pub(crate) struct Opts {
     pub(crate) internet: bool,
     /// Let the agent push to this repo and use `gh` on it.
     pub(crate) github: bool,
+    /// Work on a folder of repos at once: its name under `root`, or a path.
+    pub(crate) org: Option<String>,
     pub(crate) rebuild: bool,
     pub(crate) shell: bool,
     /// Work in an empty scratch space instead of a git repo.
@@ -65,6 +67,11 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg>
         .value_name("HARNESS")
         .value_parser(PossibleValuesParser::new(harnesses))
         .help("Defaults to the `harness` config value, or pi");
+    let org = Arg::new("org")
+        .long("org")
+        .value_name("FOLDER")
+        .value_parser(NonEmptyStringValueParser::new())
+        .help("Work on every repo in FOLDER (a name under `root`, or a path) at once");
     let passthrough = Arg::new("harness_args")
         .value_name("HARNESS ARGS")
         .num_args(0..)
@@ -78,6 +85,7 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg>
             flag("github", "Let the agent commit, push and use `gh` on this repo"),
             flag("rebuild", "Rebuild the images first"),
             flag("shell", "Start bash in the same sandbox instead of the harness"),
+            org,
             passthrough,
         ])
         .collect()
@@ -162,6 +170,7 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) ->
         model: provider.and_then(|name| matches.get_one::<String>(name).cloned()),
         internet: matches.get_flag("internet"),
         github: matches.get_flag("github"),
+        org: matches.get_one::<String>("org").cloned(),
         rebuild: matches.get_flag("rebuild"),
         shell: matches.get_flag("shell"),
         passthrough: strings(matches, "harness_args"),

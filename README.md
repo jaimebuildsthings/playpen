@@ -38,6 +38,7 @@ pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
 pen --github                    # let the agent commit, push and use gh here
+pen --org=acme                  # every repo in <root>/acme at once (or a path)
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
 pen scratch                     # no repo, from any folder; nothing is kept
@@ -106,6 +107,16 @@ own, set up once:
 
 The repo's `origin` must be on github.com. Commits are made under your git
 name and email, unsigned.
+
+## Several repos
+
+`pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
+repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
+path. A protected repo inside it is kept out: hidden like a secret, and listed at
+launch. Every repo's hide patterns apply
+to the whole folder. With `--github` the one token covers the repos found
+there, which must share one GitHub owner; one without a GitHub `origin` is
+left out. The agent can't create new repos (`git init`, `git clone`).
 
 ## Task panes
 

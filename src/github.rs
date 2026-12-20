@@ -12,7 +12,7 @@ use crate::providers::read_key;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -31,7 +31,8 @@ pub(crate) struct App {
     id: String,
     key: EncodingKey,
     owner: String,
-    repo: String,
+    /// The repos a token is for; never empty.
+    repos: Vec<String>,
 }
 
 /// `owner` and `repo` from a github.com remote URL.
@@ -73,8 +74,9 @@ pub(crate) fn identity(root: &Path) -> Vec<(String, String)> {
 }
 
 impl App {
-    /// Read the settings, the repo's `origin` and the app's key.
-    pub(crate) fn load(conf: &Conf, root: &Path) -> Res<App> {
+    /// Read the settings, the `origin` of each repo in `dirs` and the app's
+    /// key. With several repos, one without a GitHub `origin` is left out.
+    pub(crate) fn load(conf: &Conf, dirs: &[PathBuf]) -> Res<App> {
         let Some(id) = conf.get("github.app").filter(|id| !id.is_empty()) else {
             return Err(fail!(
                 "--github needs a GitHub App (see the README). Add to {}:\n  \
@@ -82,10 +84,32 @@ impl App {
                 config_file().display()
             ));
         };
-        let remote = git_config(root, "remote.origin.url")
-            .ok_or_else(|| fail!("--github: this repo has no `origin` remote."))?;
-        let (owner, repo) =
-            parse_remote(&remote).ok_or_else(|| fail!("--github: `origin` ({remote}) is not a github.com repo."))?;
+        let mut owner: Option<String> = None;
+        let mut repos: Vec<String> = Vec::new();
+        for dir in dirs {
+            match git_config(dir, "remote.origin.url").as_deref().and_then(parse_remote) {
+                Some((its_owner, repo)) => {
+                    let owner = owner.get_or_insert_with(|| its_owner.clone());
+                    if !owner.eq_ignore_ascii_case(&its_owner) {
+                        return Err(fail!(
+                            "--github: the repos here belong to more than one GitHub owner ({owner}, {its_owner}); \
+                             a token covers one."
+                        ));
+                    }
+                    if !repos.contains(&repo) {
+                        repos.push(repo);
+                    }
+                }
+                None if dirs.len() == 1 => {
+                    return Err(fail!("--github: this repo's `origin` is not a github.com repo."))
+                }
+                None => eprintln!(
+                    "playpen: {} has no github.com `origin`; the agent can't push it",
+                    dir.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            }
+        }
+        let owner = owner.ok_or_else(|| fail!("--github: no repo here has a github.com `origin`."))?;
         let pem = read_key("github", conf)?;
         let key = EncodingKey::from_rsa_pem(pem.as_bytes())
             .map_err(|_| fail!("--github: `github.key` is not a GitHub App private key (a .pem file's content)."))?;
@@ -96,12 +120,16 @@ impl App {
             id: id.clone(),
             key,
             owner,
-            repo,
+            repos,
         })
     }
 
+    /// What the tokens are for, in words: `owner/repo`, or `3 repos of owner`.
     pub(crate) fn repo(&self) -> String {
-        format!("{}/{}", self.owner, self.repo)
+        match &self.repos[..] {
+            [one] => format!("{}/{one}", self.owner),
+            many => format!("{} repos of {}", many.len(), self.owner),
+        }
     }
 
     /// Call the GitHub API. Returns the status and the answer.
@@ -127,7 +155,7 @@ impl App {
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
-    /// A new token that works on this repo only.
+    /// A new token that works on these repos only.
     fn mint(&self) -> Res<String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let claims = json!({ "iat": now.saturating_sub(60), "exp": now + 540, "iss": self.id });
@@ -135,7 +163,7 @@ impl App {
             .map_err(|e| fail!("--github: could not sign with the app's key: {e}"))?;
         let said = |answer: &Value| answer["message"].as_str().unwrap_or("no reason given").to_string();
 
-        let path = format!("/repos/{}/{}/installation", self.owner, self.repo);
+        let path = format!("/repos/{}/{}/installation", self.owner, self.repos[0]);
         let (status, answer) = self.call("GET", &path, &jwt, None)?;
         let installation = match (status, answer["id"].as_u64()) {
             (200, Some(id)) => id,
@@ -149,7 +177,7 @@ impl App {
             _ => return Err(fail!("--github: GitHub answered {status}: {}", said(&answer))),
         };
         let path = format!("/app/installations/{installation}/access_tokens");
-        let (status, answer) = self.call("POST", &path, &jwt, Some(json!({ "repositories": [self.repo] })))?;
+        let (status, answer) = self.call("POST", &path, &jwt, Some(json!({ "repositories": self.repos })))?;
         match answer["token"].as_str() {
             // It goes to the gateway as one line of JSON, then into HTTP headers.
             Some(token) if status == 201 && !token.is_empty() && token.chars().all(|c| c.is_ascii_graphic()) => {

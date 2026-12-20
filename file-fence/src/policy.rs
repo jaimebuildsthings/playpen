@@ -13,6 +13,9 @@ pub struct Policy {
     holders: HashSet<String>,
     /// True when the agent may work with git: see `locked`.
     git_work: bool,
+    /// The repos whose own `.git` that applies to, as folders relative to
+    /// the root; "" is the root itself.
+    git_roots: Vec<String>,
 }
 
 impl Policy {
@@ -34,6 +37,7 @@ impl Policy {
             listed,
             holders,
             git_work: false,
+            git_roots: vec![String::new()],
         })
     }
 
@@ -43,22 +47,46 @@ impl Policy {
         self
     }
 
-    pub fn git_work(&self) -> bool {
-        self.git_work
+    /// The same for several repos, each a folder under the root, in place of
+    /// one repo at the root. None given leaves it as it is.
+    pub fn with_git_roots(mut self, roots: &[String]) -> Policy {
+        if !roots.is_empty() {
+            self.git_roots = roots.iter().map(|root| root.trim_matches('/').to_string()).collect();
+        }
+        self
+    }
+
+    /// If `rel` is the own `.git` of a repo the agent may work in, or inside
+    /// it: the path from that repo's folder, which starts with `.git`.
+    pub fn own_git<'a>(&self, rel: &'a str) -> Option<&'a str> {
+        if !self.git_work {
+            return None;
+        }
+        self.git_roots.iter().find_map(|root| {
+            let inner = if root.is_empty() {
+                rel
+            } else {
+                let head = rel.get(..root.len())?;
+                if !head.eq_ignore_ascii_case(root) {
+                    return None;
+                }
+                rel[root.len()..].strip_prefix('/')?
+            };
+            let first = inner.split('/').next()?;
+            first.eq_ignore_ascii_case(".git").then_some(inner)
+        })
     }
 
     /// True for what the agent may never change or create because of git.
     ///
     /// Normally that is every `.git` and all it holds. With git work on, the
-    /// repo's own `.git` opens up, apart from the folder itself and the names
+    /// own `.git` of each repo in `git_roots` opens up, apart from the folder itself and the names
     /// in `GIT_LOCKED` where git reads them. A `.git` anywhere else stays shut.
     pub fn locked(&self, rel: &str) -> bool {
-        let mut parts = rel.split('/');
-        let own = parts.next().is_some_and(|first| first.eq_ignore_ascii_case(".git"));
-        if !self.git_work || !own {
+        let Some(inner) = self.own_git(rel) else {
             return in_git(rel);
-        }
-        let inside: Vec<&str> = parts.collect();
+        };
+        let inside: Vec<&str> = inner.split('/').skip(1).collect();
         let named = |part: &&str, names: &[&str]| names.iter().any(|name| part.eq_ignore_ascii_case(name));
         match inside.split_first() {
             None => true,
@@ -188,6 +216,39 @@ mod tests {
             assert!(!open.locked(rel) && !shut.locked(rel), "{rel}");
         }
         assert!(!valid_name(".file-fence-config-1-2") && !valid_name(".FILE-FENCE-x") && valid_name(".file-fences"));
+    }
+
+    #[test]
+    fn git_work_can_cover_several_repos_in_folders() {
+        let roots = ["api".to_string(), "web".to_string()];
+        let open = policy().with_git_work(true).with_git_roots(&roots);
+        for rel in [
+            "api/.git/HEAD",
+            "web/.git/objects/ab/cd",
+            "API/.git/index",
+            "web/.git/config.lock",
+        ] {
+            assert!(!open.locked(rel), "{rel}");
+        }
+        assert_eq!(open.own_git("api/.git/config"), Some(".git/config"));
+        assert_eq!(open.own_git("api/src/.git/config"), None);
+        for rel in [
+            ".git",
+            ".git/HEAD",
+            "api/.git",
+            "api/.git/config",
+            "web/.git/hooks/pre-push",
+            "api/.git/modules/x/config",
+            "other/.git/HEAD",
+            "api/vendor/.git/HEAD",
+            "apix/.git/HEAD",
+            "ap/.git/HEAD",
+        ] {
+            assert!(open.locked(rel), "{rel}");
+        }
+        assert!(!open.locked("api/src/main.rs") && !open.locked("notes.md"));
+        // Without git work, naming repos opens nothing.
+        assert!(policy().with_git_roots(&roots).locked("api/.git/HEAD"));
     }
 
     #[test]

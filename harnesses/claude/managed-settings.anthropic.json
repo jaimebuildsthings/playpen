@@ -3,9 +3,5 @@
     "ANTHROPIC_BASE_URL": "{{gateway_url}}",
     "ANTHROPIC_AUTH_TOKEN": "playpen-gateway"
   },
-  "model": "{{model}}",
-  "permissions": {
-    "defaultMode": "bypassPermissions"
-  },
-  "skipDangerousModePermissionPrompt": true
+  "model": "{{model}}"
 }
