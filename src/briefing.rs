@@ -46,6 +46,11 @@ pub(crate) fn text(facts: &Facts) -> String {
     out += "- **Secrets:** secret files (`.env`, `*.pem`, `*.key`, `credentials.json`, `secrets/`\n  \
             and others the user chose) do not exist here and cannot be created. If the\n  \
             work needs one, say so; do not make a substitute.\n";
+    if facts.repo.is_some() {
+        out += "  One that git tracks shows as deleted in `git status`. It is not: never stage\n  \
+                or commit such a deletion. Add files by name, not with `git add -A` or\n  \
+                `git commit -a`. One you can see cannot be changed.\n";
+    }
     out += match (facts.internet, facts.github.is_some()) {
         (true, _) => {
             "- **Network:** the public internet is reachable through a proxy (the proxy\n  \
@@ -146,6 +151,7 @@ mod tests {
                 && plain.contains("read-only")
         );
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
+        assert!(plain.contains("never stage"));
         let full = text(&Facts {
             repo: Some("site"),
             repos: &[],
@@ -169,6 +175,7 @@ mod tests {
             tools: &[],
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
+        assert!(!scratch.contains("never stage"));
         let repos = ["api".to_string(), "web".to_string()];
         let org = text(&Facts {
             repo: Some("acme"),
