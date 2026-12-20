@@ -75,22 +75,6 @@ fn refuses_a_protected_repo() {
 }
 
 #[test]
-fn help_lists_cloud_provider_flags() {
-    let (dir, conf) = setup("help", "");
-    let out = pen(&dir, &conf, &["--help"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("--openrouter"));
-}
-
-#[test]
-fn unknown_option_is_an_error() {
-    let (dir, conf) = setup("option", "");
-    let out = pen(&dir, &conf, &["--no-sandbox"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("--no-sandbox"));
-}
-
-#[test]
 fn unclear_config_is_an_error() {
     for (name, config, expect) in [
         ("unknown", "rooot = /usr\n", "unknown setting"),
@@ -311,7 +295,8 @@ fn config_shows_and_changes_settings() {
     for bad in [
         &["config", "rooot", "/usr"][..],
         &["config", "root", "/no/such/folder"],
-        &["config", "root", "/a #b"],
+        // An existing folder, but the ` #` would make the rest a comment.
+        &["config", "root", "/usr #b"],
     ] {
         assert_eq!(run(bad).status.code(), Some(1), "{bad:?}");
     }

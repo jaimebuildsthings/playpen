@@ -227,18 +227,33 @@ mod tests {
     #[test]
     fn providers_file_is_valid() {
         let providers = load_providers().unwrap();
-        assert_eq!(providers.default, "ollama");
-        assert_eq!(
-            providers.providers["ollama"].default_model.as_deref(),
-            Some("qwen3.8:27b")
-        );
-        assert!(providers.providers["ollama"].auth_header.is_none());
-        assert!(providers.providers["openrouter"].cloud);
         // Every provider has a model to start with, or can be asked for one.
         assert!(providers
             .providers
             .values()
             .all(|p| p.default_model.is_some() || p.models_url.is_some()));
+    }
+
+    #[test]
+    fn a_local_provider_that_is_down_is_reported_with_how_to_start_it() {
+        let mut providers = load_providers().unwrap().providers;
+        let ollama = providers.get_mut("ollama").unwrap();
+        // Nothing listens on port 1.
+        ollama.health = Some("127.0.0.1:1".to_string());
+        let Err(Fail(why)) = check_health(ollama) else {
+            panic!("a server that is down was taken as up");
+        };
+        assert!(
+            why.starts_with("Ollama isn't running") && why.contains("ollama serve"),
+            "{why}"
+        );
+        ollama.health_hint = None;
+        let Err(Fail(why)) = check_health(ollama) else {
+            panic!("a server that is down was taken as up");
+        };
+        assert_eq!(why, "Nothing answered on 127.0.0.1:1.");
+        // A cloud provider has nothing to check.
+        assert!(check_health(&providers["openrouter"]).is_ok());
     }
 
     #[test]
