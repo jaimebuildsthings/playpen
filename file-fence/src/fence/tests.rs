@@ -50,7 +50,7 @@ fn repo(git_work: bool) -> Repo {
         .with_git_work(git_work);
     let root = OwnedFd::from(fs::File::open(&dir).unwrap());
     Repo {
-        fence: Fence::new(root, policy, &hidden, &[]),
+        fence: Fence::new(root, None, policy, &hidden, &[]),
         dir,
     }
 }
@@ -377,7 +377,7 @@ fn a_shown_file_is_read_only_and_hidden_again_once_it_changes() {
         .unwrap()
         .with_shown(&names);
     let root = OwnedFd::from(fs::File::open(&repo.dir).unwrap());
-    repo.fence = Fence::new(root, policy, &hidden, &shown);
+    repo.fence = Fence::new(root, None, policy, &hidden, &shown);
 
     refused(repo.find(".env"), libc::ENOENT);
     assert_eq!(repo.read("sub/server.pem").unwrap(), SECRET);
@@ -392,4 +392,82 @@ fn a_shown_file_is_read_only_and_hidden_again_once_it_changes() {
     refused(repo.fence.do_read(open, 0, 4096), libc::EACCES);
     refused(repo.fence.do_open(ino, libc::O_RDONLY), libc::ENOENT);
     assert_eq!(repo.list("sub"), [".", "..", "plain.txt"]);
+}
+
+#[test]
+fn swapped_folders_come_from_the_sandboxes_own_storage() {
+    let base = std::env::temp_dir().join(format!("file-fence-swap-{}", std::process::id()));
+    let (dir, store) = (base.join("repo"), base.join("store"));
+    for (file, text) in [
+        ("node_modules/mac/index.js", "MAC"),
+        ("web/node_modules/mac/index.js", "MAC"),
+        ("web/package.json", "{}"),
+        ("readme.md", "hello"),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::create_dir_all(&store).unwrap();
+    let policy = Policy::new(crate::rules::DEFAULT_PATTERNS, &[])
+        .unwrap()
+        .with_swapped(&["node_modules".to_string()]);
+    let root = OwnedFd::from(fs::File::open(&dir).unwrap());
+    let swap = OwnedFd::from(fs::File::open(&store).unwrap());
+    let repo = Repo {
+        fence: Fence::new(root, Some(swap), policy, &[], &[]),
+        dir,
+    };
+
+    // The repo's own folders of that name are not there.
+    refused(repo.find("node_modules"), libc::ENOENT);
+    refused(repo.find("web/node_modules/mac"), libc::ENOENT);
+    assert!(!repo.list("").contains(&"node_modules".to_string()));
+
+    // What is made under that name lands in the storage, at the same path,
+    // whatever it is called: packages ship files named like secrets.
+    repo.mkdir("node_modules").unwrap();
+    repo.mkdir("node_modules/pkg").unwrap();
+    repo.create("node_modules/pkg/server.pem", "cert").unwrap();
+    assert_eq!(repo.read("node_modules/pkg/server.pem").unwrap(), "cert");
+    assert_eq!(
+        fs::read_to_string(store.join("node_modules/pkg/server.pem")).unwrap(),
+        "cert"
+    );
+    assert!(!repo.dir.join("node_modules/pkg").exists());
+    assert_eq!(repo.on_disk("node_modules/mac/index.js"), "MAC");
+    repo.mkdir("web/node_modules").unwrap();
+    assert!(store.join("web/node_modules").is_dir());
+    let listed = |rel: &str| {
+        repo.list(rel)
+            .into_iter()
+            .filter(|name| name != "." && name != "..")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("web"), ["node_modules", "package.json"]);
+    assert!(listed("web/node_modules").is_empty());
+    assert_eq!(listed("node_modules"), ["pkg"]);
+
+    // Nothing moves between the two: tools copy instead.
+    refused(repo.rename("node_modules/pkg", "pkg"), libc::EXDEV);
+    refused(repo.rename("readme.md", "node_modules/readme.md"), libc::EXDEV);
+    repo.rename("node_modules/pkg", "node_modules/other").unwrap();
+    assert_eq!(repo.read("node_modules/other/server.pem").unwrap(), "cert");
+
+    // A repo folder takes what the storage keeps for it along, and is not
+    // empty while that holds something.
+    repo.mkdir("api").unwrap();
+    repo.mkdir("api/node_modules").unwrap();
+    repo.create("api/node_modules/a", "1").unwrap();
+    repo.rename("api", "moved").unwrap();
+    assert_eq!(repo.read("moved/node_modules/a").unwrap(), "1");
+    assert!(!store.join("api").exists());
+    refused(repo.remove("moved", true), libc::ENOTEMPTY);
+    repo.remove("moved/node_modules/a", false).unwrap();
+    repo.remove("moved/node_modules", true).unwrap();
+    repo.remove("moved", true).unwrap();
+    assert!(!store.join("moved").exists() && !repo.dir.join("moved").exists());
+
+    drop(repo);
+    let _ = fs::remove_dir_all(&base);
 }

@@ -260,12 +260,21 @@ fn the_agent_container_gets_the_isolation_and_nothing_more() {
         binds,
         [&format!("type=bind,src={},dst=/playpen-raw", bench.repo.display())]
     );
-    // Everything else is the run's own volume, read-only, or the chat history.
+    // Everything else is the run's own volume, read-only, or one kept for
+    // this repo: the chat history, and its Linux node_modules for the fence.
     for mount in mounts.iter().filter(|mount| mount.starts_with("type=volume")) {
-        let history = mount.contains("src=playpen-history-pi-site-");
-        assert_eq!(mount.ends_with(",ro"), !history, "{mount}");
-        assert!(history || mount.contains(&format!("src={run}-files,")), "{mount}");
+        let kept = mount.contains("src=playpen-history-pi-site-")
+            || (mount.contains("src=playpen-deps-site-") && mount.ends_with(",dst=/playpen-swap"));
+        assert_eq!(mount.ends_with(",ro"), !kept, "{mount}");
+        assert!(kept || mount.contains(&format!("src={run}-files,")), "{mount}");
     }
+    assert_eq!(
+        mounts
+            .iter()
+            .filter(|mount| mount.contains("src=playpen-deps-"))
+            .count(),
+        1
+    );
     assert!(!agent.args.iter().any(|arg| arg.contains("host-value-5150")));
     // Without --internet or --github there is no proxy to point at.
     assert!(!agent
