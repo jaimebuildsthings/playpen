@@ -15,7 +15,7 @@ use crate::podman::{
 use crate::providers::{check_health, read_key, Providers};
 use crate::repo::{
     check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
-    org_pattern_files, pattern_files, print_hidden, print_ignored,
+    org_pattern_files, pattern_files, print_hidden, print_ignored, print_shown, shown_as_committed,
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
@@ -324,6 +324,14 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     } else {
         find_hidden_with(&root, &org_pattern_files(&root, &org_repos))?
     };
+    // Hidden files that git already holds as they are stay visible.
+    let shown = if opts.scratch {
+        Vec::new()
+    } else if org_repos.is_empty() {
+        shown_as_committed(&root, &[String::new()], &kept_out, &mut hidden)
+    } else {
+        shown_as_committed(&root, &org_repos, &kept_out, &mut hidden)
+    };
     for rel in &kept_out {
         hidden.retain(|h| h.rel != *rel && !h.rel.starts_with(&format!("{rel}/")));
         hidden.push(secrets::Hidden {
@@ -371,6 +379,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         eprintln!("playpen: tools: {}", tools.join(", "));
     }
     print_hidden(&hidden, &notes);
+    print_shown(&shown, 8);
     if !on_volume {
         let mut visible = Vec::new();
         for dir in &git_dirs {
@@ -522,6 +531,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let fence_config = serde_json::json!({
         "patterns": patterns,
         "hidden": hidden.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
+        "shown": shown.iter().map(|file| serde_json::json!({"path": file.rel, "sha256": file.sha256})).collect::<Vec<_>>(),
         "mount": folder,
         "cwd": start_in,
         "git_work": opts.github,
