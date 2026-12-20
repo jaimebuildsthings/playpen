@@ -65,7 +65,7 @@ pub(crate) fn cmd_hidden(conf: &Conf) -> Res<i32> {
     }
     let (mut hidden, notes, _) = find_hidden(&root)?;
     let shown = shown_as_committed(&root, &[String::new()], &[], &mut hidden);
-    print_hidden(&hidden, &notes);
+    print_hidden(&hidden, &notes, usize::MAX);
     print_shown(&shown, usize::MAX);
     print_ignored(&ignored_but_visible(&root, &hidden), usize::MAX);
     Ok(0)

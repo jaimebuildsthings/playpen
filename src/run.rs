@@ -22,6 +22,7 @@ use crate::secrets;
 use crate::signals::{self, check_interrupted};
 use crate::tasks;
 use crate::template::{fill_text, model_vars, render};
+use crate::ui;
 use crate::{hex, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,16 +75,11 @@ impl Drop for Cleanup {
     }
 }
 
-/// Say what the agent will be able to reach.
+/// Say what the agent will be able to reach, when it is only the model.
+/// The internet is a warning: see [`warnings`].
 fn print_network(internet: bool, cloud: bool, provider_name: &str) {
     if internet {
-        eprintln!(
-            "\n  WARNING: --internet is on for this run.\n  \
-             The agent can reach the public internet, so anything it can read in\n  \
-             this repo can be sent out, and anything it downloads can run here.\n  \
-             Your local network, Tailscale devices and this Mac's other ports\n  \
-             stay blocked.\n"
-        );
+        eprintln!("playpen: network: the public internet, see the warning below");
     } else if cloud {
         eprintln!("playpen: network: the {provider_name} API only");
     } else {
@@ -91,15 +87,38 @@ fn print_network(internet: bool, cloud: bool, provider_name: &str) {
     }
 }
 
-/// Say what --github lets the agent do.
-fn print_github(repo: &str) {
-    eprintln!(
-        "\n  WARNING: --github is on for this run.\n  \
-         The agent can commit here and, with a token for {repo} only, push and do\n  \
-         whatever the GitHub App may: merge pull requests, change branches, and so on.\n  \
-         It can reach github.com, so anything it can read in this repo can be sent\n  \
-         there, and it can read anything public there.\n"
-    );
+/// What the user must not miss about this run, shown last before the agent
+/// starts. `scratch_only` is a run whose files live only in a volume removed
+/// when it ends; `github` the repo a --github token is for.
+fn warnings(scratch_only: bool, internet: bool, github: Option<&str>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if scratch_only {
+        warnings.push(
+            "your work will be lost when this session ends.\n\
+             The scratch space is removed with the sandbox; use --persist=FOLDER to keep it."
+                .to_string(),
+        );
+    }
+    if internet {
+        warnings.push(
+            "--internet is on for this run.\n\
+             The agent can reach the public internet, so anything it can read in\n\
+             this repo can be sent out, and anything it downloads can run here.\n\
+             Your local network, Tailscale devices and this Mac's other ports\n\
+             stay blocked."
+                .to_string(),
+        );
+    }
+    if let Some(repo) = github {
+        warnings.push(format!(
+            "--github is on for this run.\n\
+             The agent can commit here and, with a token for {repo} only, push and do\n\
+             whatever the GitHub App may: merge pull requests, change branches, and so on.\n\
+             It can reach github.com, so anything it can read in this repo can be sent\n\
+             there, and it can read anything public there."
+        ));
+    }
+    warnings
 }
 
 /// Whether a rebase is under way in the repo.
@@ -221,17 +240,17 @@ fn warn_planted(planted: &[String]) {
     if planted.is_empty() {
         return;
     }
-    eprintln!(
-        "\n  WARNING: new git folders appeared inside this repo during the run:\n{}\n  \
-         git obeys the config in such a folder, so running git there (even a shell\n  \
-         prompt that shows git status) can run commands on this Mac. Check or delete\n  \
-         them before going into those folders.\n",
+    ui::warn(&[format!(
+        "new git folders appeared inside this repo during the run:\n{}\n\
+         git obeys the config in such a folder, so running git there (even a shell\n\
+         prompt that shows git status) can run commands on this Mac. Check or delete\n\
+         them before going into those folders.",
         planted
             .iter()
             .map(|p| format!("    {p}"))
             .collect::<Vec<_>>()
             .join("\n")
-    );
+    )]);
 }
 
 /// Run the harness (or a shell) in the sandbox. Returns its exit code.
@@ -384,26 +403,31 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
     if on_volume {
         eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
-        eprintln!("playpen: nothing is kept when this run ends; use --persist=FOLDER to keep it");
     } else {
         eprintln!("playpen: {what} on {}, model {provider_name}/{model}", root.display());
         if !org_repos.is_empty() {
             eprintln!("playpen: repos: {}", org_repos.join(", "));
         }
     }
-    if !packages.is_empty() {
-        eprintln!("playpen: packages: {}", packages.join(", "));
+    // Settings the user made themselves: only on request.
+    if ui::verbose() {
+        if !packages.is_empty() {
+            eprintln!("playpen: packages: {}", packages.join(", "));
+        }
+        if !tools.is_empty() {
+            eprintln!("playpen: tools: {}", tools.join(", "));
+        }
+        if !opts.scratch {
+            eprintln!(
+                "playpen: node_modules: the sandbox's own, kept in the volume {}",
+                deps_volume(&root)
+            );
+        }
+        if tasks::available() {
+            eprintln!("playpen: tasks: the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`");
+        }
     }
-    if !tools.is_empty() {
-        eprintln!("playpen: tools: {}", tools.join(", "));
-    }
-    if !opts.scratch {
-        eprintln!(
-            "playpen: node_modules: the sandbox's own, kept in the volume {}",
-            deps_volume(&root)
-        );
-    }
-    print_hidden(&hidden, &notes);
+    print_hidden(&hidden, &notes, 8);
     print_shown(&shown, 8);
     if !on_volume {
         let mut visible = Vec::new();
@@ -431,12 +455,11 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         print_ignored(&visible, 8);
     }
     print_network(opts.internet, provider.cloud, &provider_name);
-    if tasks::available() {
-        eprintln!("playpen: tasks: the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`");
-    }
     let rebasing_before = git_dirs.iter().any(|dir| rebasing(dir));
 
+    let step = ui::Step::start("checking the Podman machine");
     check_machine(&conn)?;
+    step.done();
     if !opts.shell {
         check_health(provider)?;
     }
@@ -447,7 +470,6 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let mut github_repo = None;
     let github_app = if opts.github {
         let app = github::App::load(conf, &git_dirs)?;
-        print_github(&app.repo());
         github_repo = Some(app.repo());
         Some(app)
     } else {
@@ -503,6 +525,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     drop(key);
 
     signals::watch();
+    let step = ui::Step::start("starting the gateway");
     collect_garbage(&conn);
     check_interrupted()?;
     // From here a signal no longer ends this process, so the token made now
@@ -532,6 +555,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         access.keep_fresh(stdin.expect("the gateway was just started with its stdin piped"));
     }
     check_interrupted()?;
+    step.done();
 
     // The agent container. All isolation is decided here.
     let files = format!("{run_name}-files");
@@ -578,8 +602,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         };
         run_files.insert("instructions".to_string(), briefing::text(&facts));
     }
+    let step = ui::Step::start(format!("preparing the {what} container"));
     fill_run_volume(&conn, &files, &images.fence, &run_files)?;
     check_interrupted()?;
+    step.done();
     let mut cmd = podman(&conn);
     cmd.args(["run", "--rm", "-i"]);
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -629,6 +655,8 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     cmd.arg(&images.agent).args(["run", "/playpen.json", "--"]);
     cmd.args(&command).args(&opts.passthrough);
 
+    // Last, so nothing else pushes them off the screen.
+    ui::warn(&warnings(on_volume, opts.internet, github_repo.as_deref()));
     let mut agent = cmd.spawn().map_err(|e| fail!("Could not start the container: {e}"))?;
     let status = wait_for_agent(&mut agent, &conn, &run_name);
     drop(cleanup);
@@ -640,11 +668,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let planted: Vec<String> = after.difference(&nested_before).cloned().collect();
     warn_planted(&planted);
     if opts.github && !rebasing_before && git_dirs.iter().any(|dir| rebasing(dir)) {
-        eprintln!(
-            "\n  WARNING: the agent left a rebase unfinished in this repo.\n  \
-             A rebase can hold commands that `git rebase --continue` would run on this\n  \
-             Mac. Use `git rebase --abort` unless you have read its todo list.\n"
-        );
+        ui::warn(&["the agent left a rebase unfinished in this repo.\n\
+             A rebase can hold commands that `git rebase --continue` would run on this\n\
+             Mac. Use `git rebase --abort` unless you have read its todo list."
+            .to_string()]);
     }
     let code = status.and_then(|s| s.code()).unwrap_or(130);
     // An agent that dies leaves no message of its own.
@@ -657,4 +684,23 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         code => eprintln!("playpen: the agent exited with status {code}."),
     }
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::warnings;
+
+    #[test]
+    fn only_a_scratch_space_that_is_not_kept_warns_of_lost_work() {
+        let lost = |all: Vec<String>| {
+            all.iter()
+                .any(|w| w.contains("will be lost") && w.contains("--persist=FOLDER"))
+        };
+        assert!(lost(warnings(true, false, None)));
+        // A repo, or a --persist folder: the files are on this Mac.
+        assert!(warnings(false, false, None).is_empty());
+        let both = warnings(true, true, Some("o/r"));
+        assert_eq!(both.len(), 3);
+        assert!(both[1].starts_with("--internet") && both[2].contains("token for o/r only"));
+    }
 }

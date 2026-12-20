@@ -62,6 +62,7 @@ pen --github                    # let the agent commit, push and use gh here
 pen --org=acme                  # every repo in <root>/acme at once (or a path)
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
+pen -v                          # also show Podman's output (builds and so on)
 pen scratch                     # no repo, from any folder; nothing is kept
 pen scratch --persist=~/notes   # same, working in that folder
 pen build                       # rebuild the images (updates the harness)

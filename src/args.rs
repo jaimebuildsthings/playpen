@@ -117,9 +117,16 @@ fn command(harnesses: &[String], providers: &[String], local: &str) -> Command {
         .requires("key")
         .conflicts_with("value")
         .help("Remove KEY from the config file");
+    let verbose = Arg::new("verbose")
+        .short('v')
+        .long("verbose")
+        .global(true)
+        .action(ArgAction::SetTrue)
+        .help("Show Podman's own output as it comes");
     Command::new("pen")
         .about("Runs a coding agent in a container on the current git repo.")
         .after_help(format!("config: {}", config_file().display()))
+        .arg(verbose)
         .args(&run)
         .args_conflicts_with_subcommands(true)
         .subcommand(
@@ -185,16 +192,18 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) ->
 
 /// Parse the command line (without the program name). `harnesses` and
 /// `providers` are the known harness and provider names, `local` the
-/// default provider. A request for help comes back as an error to print.
+/// default provider. Also says whether `-v` was given. A request for help
+/// comes back as an error to print.
 pub(crate) fn parse(
     argv: &[String],
     harnesses: &[String],
     providers: &[String],
     local: &str,
-) -> Result<Cli, clap::Error> {
+) -> Result<(Cli, bool), clap::Error> {
     let line = std::iter::once("pen").chain(argv.iter().map(String::as_str));
     let matches = command(harnesses, providers, local).try_get_matches_from(line)?;
-    Ok(match matches.subcommand() {
+    let verbose = matches.get_flag("verbose");
+    let cli = match matches.subcommand() {
         Some(("build", sub)) => Cli::Build(strings(sub, "harness")),
         Some(("hide", sub)) => Cli::Hide {
             global: sub.get_flag("global"),
@@ -220,7 +229,8 @@ pub(crate) fn parse(
             ..run_opts(sub, harnesses, providers)
         }),
         _ => Cli::Run(run_opts(&matches, harnesses, providers)),
-    })
+    };
+    Ok((cli, verbose))
 }
 
 #[cfg(test)]
@@ -235,6 +245,7 @@ mod tests {
             &["ollama".to_string(), "openrouter".to_string()],
             "ollama",
         )
+        .map(|(cli, _)| cli)
     }
 
     fn run(args: &[&str]) -> Opts {
@@ -289,6 +300,19 @@ mod tests {
         assert!(opts.internet);
         assert_eq!(opts.persist.as_deref(), Some("/x"));
         assert_eq!(opts.passthrough, ["-c"]);
+    }
+
+    #[test]
+    fn verbose_goes_anywhere_before_the_harness_args() {
+        let verbose = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama").map(|(_, verbose)| verbose)
+        };
+        assert!(!verbose(&[]).unwrap());
+        for args in [&["-v"][..], &["--verbose", "pi"], &["scratch", "-v"], &["build", "-v"]] {
+            assert!(verbose(args).unwrap(), "{args:?}");
+        }
+        assert!(!verbose(&["pi", "--", "-v"]).unwrap());
     }
 
     #[test]
