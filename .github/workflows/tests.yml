@@ -59,6 +59,19 @@ jobs:
           podman --connection playpen info
       - name: Test
         run: cargo test --locked --test container
+      - name: Diagnose (temporary)
+        if: failure()
+        run: |
+          probe='id -u; stat -c "%n %a %u:%g" / /workspace; grep CapEff /proc/self/status; cat /proc/self/attr/current; mkdir -p /workspace/x && echo made; touch /probe && echo root-writable; grep " / " /proc/mounts | cut -c1-120'
+          run() { podman --connection playpen run --rm --workdir / --security-opt=no-new-privileges --device /dev/fuse "$@" localhost/playpen-pi:latest -c "$probe" 2>&1 || true; }
+          {
+            podman --connection playpen info --format '{{.Version.Version}} {{.Store.GraphDriverName}} {{.Host.OCIRuntime.Name}} {{.Host.OCIRuntime.Version}} rootless={{.Host.Security.Rootless}} apparmor={{.Host.Security.AppArmorEnabled}}'
+            echo "== as the agent"; run --cap-drop=all --cap-add=SYS_ADMIN,SETPCAP --entrypoint bash
+            echo "== default caps"; run --entrypoint bash
+            sudo dmesg | grep -iE 'apparmor.*denied' | tail -n 5 || true
+          } > out 2>&1
+          cat out
+          echo "::notice::$(sed 's/%/%25/g' out | awk '{printf "%s%%0A", $0}')"
 
   badge:
     name: publish the coverage badge
