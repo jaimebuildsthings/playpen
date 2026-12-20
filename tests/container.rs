@@ -502,7 +502,7 @@ echo "plain-http $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://example.co
 curl -s -m 5 --noproxy '*' https://api.github.com >/dev/null && echo "REACHED direct github" || echo "blocked direct"
 tcp 1.1.1.1 443
 tcp host.containers.internal 11434
-echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.com/zen)"
+echo "github-tunnel $(curl -s -m 15 -o /dev/null -w '%{http_connect}' https://api.github.com/zen)"
 "#;
     let out = sandbox
         .command(&["--github"], &script)
@@ -524,10 +524,9 @@ echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.c
         "{stdout}\n{stderr}"
     );
     if online() {
-        // Any answer will do: GitHub refuses (403) an address that has asked
-        // too often, as shared CI runners do. curl prints 000 without one.
-        let status = stdout.lines().find_map(|line| line.strip_prefix("github "));
-        assert!(status.is_some_and(|status| status != "000"), "{stdout}");
+        // The gateway's own answer, given once it has connected. GitHub's may
+        // be a 403: it limits how often an address can ask.
+        assert!(stdout.contains("github-tunnel 200"), "{stdout}");
     }
     // On the Mac: the commit is there, and nothing git would run was touched.
     assert_eq!(
