@@ -221,8 +221,50 @@ pub(crate) fn packages(conf: &Conf, harness: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// The extra system packages the user wants in every harness image, from
-/// the `tools` setting: a comma-separated list.
+/// Whether `name` is a package on the npm registry, `[@scope/]name[@version]`.
+/// npm would also take folders, URLs and GitHub repos; those are refused.
+fn npm_package(name: &str) -> bool {
+    let word = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let (scope, rest) = match name.strip_prefix('@').map(|scoped| scoped.split_once('/')) {
+        Some(Some((scope, rest))) => (Some(scope), rest),
+        Some(None) => return false,
+        None => (None, name),
+    };
+    let (package, version) = match rest.split_once('@') {
+        Some((package, version)) => (package, Some(version)),
+        None => (rest, None),
+    };
+    scope.is_none_or(word) && word(package) && version.is_none_or(word)
+}
+
+/// Whether `name` is a package on PyPI, `name[extra]==version`, where the
+/// extra and the version can be left out. pip would also take folders, URLs
+/// and options; those are refused.
+fn pip_package(name: &str) -> bool {
+    let word = |text: &str, more: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c) || more.contains(c))
+    };
+    let (package, version) = match name.split_once("==") {
+        Some((package, version)) => (package, Some(version)),
+        None => (name, None),
+    };
+    let (package, extra) = match package.strip_suffix(']').map(|open| open.split_once('[')) {
+        Some(Some((package, extra))) => (package, Some(extra)),
+        Some(None) => return false,
+        None => (package, None),
+    };
+    word(package, "") && extra.is_none_or(|e| word(e, "")) && version.is_none_or(|v| word(v, "+!"))
+}
+
+/// The extra packages the user wants in every harness image, from the
+/// `tools` setting: a comma-separated list of Debian packages and, marked
+/// with `npm:` or `pip:`, npm and PyPI ones.
 pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     let Some(list) = conf.get("tools") else {
         return Ok(Vec::new());
@@ -236,10 +278,17 @@ pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
     for name in &names {
         // They are passed to the image build as one space-separated value,
         // and from there to the package installer's command line.
-        let plain = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
-        if !plain || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        let good = match name.split_once(':') {
+            Some(("npm", package)) => npm_package(package),
+            Some(("pip", package)) => pip_package(package),
+            _ => {
+                name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c))
+            }
+        };
+        if !good {
             return Err(fail!("tools: `{name}` is not a package name."));
         }
     }
@@ -264,6 +313,70 @@ mod tests {
         assert_eq!(edited(text, "root", None), "# mine\nharness = pi\n");
         assert_eq!(edited("a = 1\na = 2\n", "a", Some("3")), "a = 3\n");
         assert_eq!(edited("", "a", Some("1")), "a = 1\n");
+    }
+
+    #[test]
+    fn npm_tools_come_from_the_registry_only() {
+        for good in ["prettier", "prettier@3.6.2", "@scope/name", "@scope/name@latest"] {
+            assert!(npm_package(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-g",
+            "a b",
+            "a;id",
+            "user/repo",
+            "../x",
+            "/x",
+            ".",
+            "@scope",
+            "@/x",
+            "@a/b/c",
+            "a@",
+            "a@-g",
+            "a@npm:b",
+            "a@file:x",
+            "https://x.example/a.tgz",
+            "git+ssh://x/a",
+        ] {
+            assert!(!npm_package(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pip_tools_come_from_pypi_only() {
+        for good in [
+            "black",
+            "black==25.1.0",
+            "black[jupyter]",
+            "black[jupyter]==25.1.0",
+            "a==1!2.0+x",
+        ] {
+            assert!(pip_package(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-r",
+            "a b",
+            "a;id",
+            "user/repo",
+            "./x",
+            ".",
+            "a==",
+            "a==-r",
+            "a[",
+            "a]",
+            "a[]",
+            "a[*]",
+            "[x]",
+            "a[x]y",
+            "a@file:x",
+            "a>=1",
+            "https://x.example/a.whl",
+            "git+https://x/a",
+        ] {
+            assert!(!pip_package(bad), "{bad}");
+        }
     }
 
     #[test]

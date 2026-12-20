@@ -2,7 +2,7 @@
 
 use crate::config::{self, Conf};
 use crate::error::{fail, Fail, Res};
-use crate::images::ensure_images;
+use crate::images::rebuild_images;
 use crate::paths::{config_dir, config_file};
 use crate::podman::check_machine;
 use crate::providers::Providers;
@@ -19,9 +19,11 @@ pub(crate) fn cmd_build(args: &[String], conf: &Conf) -> Res<i32> {
     let conn = config::connection(conf);
     check_machine(&conn)?;
     let default = [config::default_harness(conf)];
-    for name in if args.is_empty() { &default[..] } else { args } {
-        ensure_images(&conn, name, true, &config::packages(conf, name)?, &config::tools(conf)?)?;
-    }
+    let harnesses = if args.is_empty() { &default[..] } else { args }
+        .iter()
+        .map(|name| Ok((name.clone(), config::packages(conf, name)?)))
+        .collect::<Res<Vec<_>>>()?;
+    rebuild_images(&conn, &harnesses, &config::tools(conf)?)?;
     eprintln!("playpen: images rebuilt");
     Ok(0)
 }

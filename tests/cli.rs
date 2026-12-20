@@ -109,6 +109,9 @@ fn unclear_config_is_an_error() {
         ("pair", "provider = anthropic\n", "only works with: claude"),
         ("tool", "tools = jq, --allow-unauthenticated\n", "is not a package name"),
         ("toolshell", "tools = jq;id\n", "is not a package name"),
+        ("toolnpm", "tools = npm:user/repo\n", "is not a package name"),
+        ("toolpip", "tools = pip:git+https://x/a\n", "is not a package name"),
+        ("toolmark", "tools = gem:rake\n", "is not a package name"),
     ] {
         let (dir, conf) = setup(name, config);
         git_init(&dir);
