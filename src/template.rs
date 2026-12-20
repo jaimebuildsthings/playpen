@@ -188,4 +188,37 @@ mod tests {
         assert_eq!(openrouter["models"][0]["id"], "x/y");
         assert_eq!(openrouter["models"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn a_template_is_a_plain_file_of_the_harness_and_every_placeholder_is_known() {
+        let dir = std::env::temp_dir().join(format!("playpen-template-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("good.txt"), "use {{model}}\n").unwrap();
+        fs::write(dir.join("typo.txt"), "use {{modle}}\n").unwrap();
+        fs::write(dir.join("typo.json"), "{\"model\": \"{{modle}}\"}").unwrap();
+        fs::write(dir.join("broken.json"), "{").unwrap();
+        std::os::unix::fs::symlink("good.txt", dir.join("link.txt")).unwrap();
+        let vars = [("model", serde_json::json!("x/y"))];
+        let fill = |template: &str| {
+            let file = ConfigFile {
+                path: "/root/config".to_string(),
+                template: template.to_string(),
+            };
+            render(dir.to_str().unwrap(), &file, "ollama", &vars)
+        };
+        assert_eq!(fill("good.txt").ok().unwrap(), "use x/y\n");
+        for (template, message) in [
+            ("../good.txt", "must be a file name"),
+            ("/etc/hosts", "must be a file name"),
+            ("link.txt", "must be a regular file"),
+            ("missing.txt", "must be a regular file"),
+            ("typo.txt", "unknown placeholder"),
+            ("typo.json", "unknown placeholder"),
+            ("broken.json", "not valid JSON"),
+        ] {
+            let error = fill(template).expect_err(template);
+            assert!(error.0.contains(message), "{template}: {}", error.0);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

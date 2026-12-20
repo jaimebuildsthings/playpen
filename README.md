@@ -2,6 +2,8 @@
 
 # playpen
 
+![coverage](../../raw/badges/coverage.svg)
+
 `pen` runs a coding agent in a locked-down container on the current git repo.
 
 ## Setup
@@ -185,9 +187,14 @@ Neither needs a rebuild, and neither can loosen the isolation.
 
 ```sh
 # no container
-cargo test --bins --test cli
+cargo test --bins --test cli --test launch
 cargo test --manifest-path gateway/Cargo.toml
 cargo test --manifest-path file-fence/Cargo.toml
 # needs the machine
 cargo test --test container
 ```
+
+`./coverage.sh` runs the ones that need no container and prints line coverage
+per crate. It needs `rustup component add llvm-tools` and
+`cargo install cargo-llvm-cov`. The fence itself is only built, and counted, on
+Linux. Every pull request runs all the tests.

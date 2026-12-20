@@ -66,3 +66,67 @@ pub(crate) fn load_harness(name: &str) -> Res<Harness> {
     }
     Ok(harness)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = "command = [\"agent\"]\nhistory = \"/root/chats\"\n";
+
+    /// Load a harness with this `harness.toml`, from a folder outside playpen.
+    fn load(case: &str, text: &str) -> Res<Harness> {
+        let dir = std::env::temp_dir().join(format!("playpen-harness-{}-{case}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("harness.toml"), text).unwrap();
+        let loaded = load_harness(dir.to_str().unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        loaded
+    }
+
+    #[test]
+    fn a_harness_cannot_ask_for_anything_beyond_its_own_settings() {
+        assert!(load("good", GOOD).is_ok());
+        for (case, extra) in [
+            ("mounts", "mounts = [\"/:/host\"]\n"),
+            ("network", "network = \"host\"\n"),
+            ("caps", "cap_add = [\"ALL\"]\n"),
+            ("args", "podman_args = [\"--privileged\"]\n"),
+            (
+                "config",
+                "[[config]]\npath = \"/a\"\ntemplate = \"a\"\nwritable = true\n",
+            ),
+        ] {
+            let error = load(case, &format!("{GOOD}{extra}")).err().expect(case);
+            assert!(error.0.contains("unknown field"), "{case}: {}", error.0);
+        }
+        assert!(load("nothing", "command = []\nhistory = \"/root/chats\"\n").is_err());
+        assert!(load_harness("no-such-harness").is_err());
+    }
+
+    #[test]
+    fn a_harness_cannot_mount_over_the_workspace() {
+        for (index, bad) in [
+            "/workspace",
+            "/workspace/",
+            "/workspace/site/.git",
+            "/root/../workspace",
+            "root/chats",
+            "",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (kind, text) in [
+                ("history", GOOD.replace("/root/chats", bad)),
+                ("instructions", format!("{GOOD}instructions = \"{bad}\"\n")),
+                (
+                    "config",
+                    format!("{GOOD}[[config]]\npath = \"{bad}\"\ntemplate = \"a\"\n"),
+                ),
+            ] {
+                let error = load(&format!("{kind}-{index}"), &text).err().expect(bad);
+                assert!(error.0.contains("bad container path"), "{kind} {bad}: {}", error.0);
+            }
+        }
+    }
+}
