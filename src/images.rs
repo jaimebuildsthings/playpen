@@ -3,8 +3,9 @@
 use crate::error::{fail, Res};
 use crate::harness::harness_dir;
 use crate::paths::data_dir;
+use crate::paths::self_root;
 use crate::podman::{podman, quiet};
-use crate::{hex, ui, SELF_ROOT};
+use crate::{hex, ui};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,7 +60,7 @@ impl Image {
     fn own(name: &str) -> Image {
         Image {
             name: name.to_string(),
-            context: Path::new(SELF_ROOT).join(name),
+            context: self_root().join(name),
             args: Vec::new(),
         }
     }

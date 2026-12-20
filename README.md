@@ -14,7 +14,7 @@
 Always:
 
 - macOS, with git
-- Rust, to build `pen`
+- Rust, to build `pen` (Homebrew fetches it for you)
 - Podman, with a machine of its own (below)
 - a model: Ollama (the default), llama.cpp's `llama-server`, or a cloud key
 
@@ -38,15 +38,26 @@ podman machine init playpen --memory 8192 --volume $HOME/Code:$HOME/Code
 podman machine start playpen
 ```
 
-Then build:
+Then install `pen` with Homebrew, which builds it from source:
+
+```sh
+brew install jaimebuildsthings/playpen/pen          # the latest release
+brew install --HEAD jaimebuildsthings/playpen/pen   # or the main branch
+```
+
+Homebrew puts `pen`'s harness and provider files in
+`$(brew --prefix)/share/playpen`.
+
+Or build it from a checkout:
 
 ```sh
 cargo build --release
 ln -sf "$PWD/target/release/pen" ~/.local/bin/pen
 ```
 
-Rebuild if you move this folder: `pen` reads its harness and provider files
-from here.
+Rebuild if you move this folder: a `pen` built this way reads its harness and
+provider files from here. To point any `pen` at another copy of them, set
+`PLAYPEN_SHARE_DIR`.
 
 ## Usage
 

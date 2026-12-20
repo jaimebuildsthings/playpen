@@ -28,9 +28,6 @@ mod ui;
 use args::Cli;
 use error::{Fail, Res};
 
-/// Where this tool's own repo lives (harnesses, providers, gateway source).
-const SELF_ROOT: &str = env!("CARGO_MANIFEST_DIR");
-
 const GATEWAY_HOST: &str = "gateway.playpen";
 const API_PORT: u16 = 8080;
 const PROXY_PORT: u16 = 3128;
