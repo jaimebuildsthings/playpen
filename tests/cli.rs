@@ -96,6 +96,25 @@ fn unclear_config_is_an_error() {
         ("toolnpm", "tools = npm:user/repo\n", "is not a package name"),
         ("toolpip", "tools = pip:git+https://x/a\n", "is not a package name"),
         ("toolmark", "tools = gem:rake\n", "is not a package name"),
+        (
+            "group",
+            "tools.video = ffmpeg;id\n",
+            "tools.video: `ffmpeg;id` is not a package name",
+        ),
+        (
+            "groupname",
+            "tools.Video = ffmpeg\n",
+            "`Video` is not a tool group name",
+        ),
+        ("groupempty", "tools. = ffmpeg\n", "`` is not a tool group name"),
+        ("groupflag", "tools.internet = curl\n", "`--internet` is already"),
+        ("groupharness", "tools.pi = curl\n", "`--pi` is already"),
+        (
+            "groupprovider",
+            "tools.openrouter = curl\n",
+            "`--openrouter` is already",
+        ),
+        ("groupcommand", "tools.build = make\n", "`--build` is already"),
     ] {
         let (dir, conf) = setup(name, config);
         git_init(&dir);
@@ -313,6 +332,29 @@ fn config_shows_and_changes_settings() {
 }
 
 #[test]
+fn tool_groups_are_set_and_unset_like_other_settings() {
+    let (dir, conf) = setup("groups", "tools.internet = curl\n");
+    let run = |args: &[&str]| pen(&dir, &conf, args);
+    // A group that clashes with a flag can still be removed.
+    assert_eq!(run(&["config", "--unset", "tools.internet"]).status.code(), Some(0));
+    assert_eq!(
+        run(&["config", "tools.video", "ffmpeg, pip:yt-dlp"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["config", "tools.video"]).stdout),
+        "ffmpeg, pip:yt-dlp\n"
+    );
+    assert_eq!(run(&["config", "tools.web", "a;b"]).status.code(), Some(1));
+    assert_eq!(run(&["config", "tools.shell", "bash"]).status.code(), Some(1));
+    assert_eq!(run(&["config", "--unset", "tools.video"]).status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(conf.join("config")).unwrap(), "");
+    // Without a group, there is no flag for it.
+    let out = run(&["--video"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+#[test]
 fn a_subscription_provider_is_refused_for_other_harnesses() {
     let (dir, conf) = setup("subscription", "");
     git_init(&dir);
@@ -323,13 +365,14 @@ fn a_subscription_provider_is_refused_for_other_harnesses() {
 
 #[test]
 fn the_provider_setting_goes_with_the_default_harness() {
-    // The connection does not exist, so every run stops before a container.
+    // The connection does not exist, so every run stops before a container;
+    // with no key set, an Anthropic run stops sooner, at its key.
     let config = "harness = claude\nprovider = anthropic\nconnection = playpen-test-none\n";
     let (dir, conf) = setup("pair-run", config);
     git_init(&dir);
     for (args, model) in [
-        (&[][..], "model anthropic/"),
-        (&["claude"], "model anthropic/"),
+        (&[][..], "reference for anthropic."),
+        (&["claude"], "reference for anthropic."),
         (&["--ollama"], "model ollama/"),
         (&["pi"], "model ollama/"),
     ] {
