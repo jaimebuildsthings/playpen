@@ -54,7 +54,7 @@ paths = ["/v1/"]
 base_path = "/v1"
 api = "openai-completions"
 thinking = "openai"
-default_model = "inkling-2-mini"
+default_model = "ggml-org/Inkling-2-Mini-GGUF:NVFP4"
 # Keep at or below llama-server's `-c`.
 context_window = 32768
 input = ["text", "image"]
