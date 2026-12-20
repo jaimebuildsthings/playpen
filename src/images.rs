@@ -143,10 +143,7 @@ mod tests {
 
     #[test]
     fn npm_tools_are_kept_apart_from_system_ones() {
-        let tools = ["jq", "npm:rea-agents@7.2.0", "imagemagick"].map(str::to_string);
-        assert_eq!(
-            split_tools(&tools),
-            (vec!["rea-agents@7.2.0"], vec!["jq", "imagemagick"])
-        );
+        let tools = ["jq", "npm:prettier@3.6.2", "imagemagick"].map(str::to_string);
+        assert_eq!(split_tools(&tools), (vec!["prettier@3.6.2"], vec!["jq", "imagemagick"]));
     }
 }

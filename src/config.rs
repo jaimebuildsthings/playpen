@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn npm_tools_come_from_the_registry_only() {
-        for good in ["rea-agents", "rea-agents@7.2.0", "@scope/name", "@scope/name@latest"] {
+        for good in ["prettier", "prettier@3.6.2", "@scope/name", "@scope/name@latest"] {
             assert!(npm_package(good), "{good}");
         }
         for bad in [
