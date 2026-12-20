@@ -38,6 +38,21 @@ fn stderr(out: &Output) -> String {
 }
 
 #[test]
+fn version_is_the_one_cargo_builds() {
+    // Not a literal: the release job checks that Cargo.toml matches the tag.
+    let (dir, conf) = setup("version", "");
+    for flag in ["--version", "-V"] {
+        let out = pen(&dir, &conf, &[flag]);
+        assert_eq!(out.status.code(), Some(0), "{flag}: {}", stderr(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("pen {}\n", env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn refuses_outside_a_git_repo() {
     let (dir, conf) = setup("plain", "root = /\n");
     let out = pen(&dir, &conf, &[]);
