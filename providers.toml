@@ -15,7 +15,11 @@
 #   default_model   used when no model is given. Left out: the model the server
 #                   has loaded, or else the first one it lists
 #   models_url      where `pen` asks, from this Mac, which models there are, so
-#                   that the harness can offer them all (optional)
+#                   that the harness can offer them all and a model not among
+#                   them is refused; a cloud provider is asked with its key and
+#                   offers only the model chosen (optional)
+#   aliases         model names the harness takes that the list leaves out:
+#                   not checked (optional)
 #   context_window, input   model details for harness config (optional)
 #   auth_header, auth_format   header the gateway sets with the key (cloud)
 #   append          values the gateway adds to comma-separated request headers
@@ -76,6 +80,7 @@ base_path = "/api/v1"
 api = "openai-completions"
 thinking = "openrouter"
 default_model = "openrouter/auto"
+models_url = "https://openrouter.ai/api/v1/models"
 input = ["text", "image"]
 auth_header = "Authorization"
 auth_format = "Bearer {}"
@@ -93,6 +98,9 @@ api = "anthropic-messages"
 thinking = "anthropic"
 # A Claude Code alias (sonnet, opus, fable, haiku) or a model ID.
 default_model = "sonnet"
+models_url = "https://api.anthropic.com/v1/models?limit=1000"
+# Claude Code's model aliases.
+aliases = ["default", "sonnet", "opus", "haiku", "fable", "opusplan", "sonnet[1m]", "opus[1m]"]
 context_window = 200000
 input = ["text", "image"]
 auth_header = "Authorization"

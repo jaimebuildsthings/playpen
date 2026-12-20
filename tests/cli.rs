@@ -323,13 +323,14 @@ fn a_subscription_provider_is_refused_for_other_harnesses() {
 
 #[test]
 fn the_provider_setting_goes_with_the_default_harness() {
-    // The connection does not exist, so every run stops before a container.
+    // The connection does not exist, so every run stops before a container;
+    // with no key set, an Anthropic run stops sooner, at its key.
     let config = "harness = claude\nprovider = anthropic\nconnection = playpen-test-none\n";
     let (dir, conf) = setup("pair-run", config);
     git_init(&dir);
     for (args, model) in [
-        (&[][..], "model anthropic/"),
-        (&["claude"], "model anthropic/"),
+        (&[][..], "reference for anthropic."),
+        (&["claude"], "reference for anthropic."),
         (&["--ollama"], "model ollama/"),
         (&["pi"], "model ollama/"),
     ] {

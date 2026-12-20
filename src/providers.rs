@@ -83,6 +83,9 @@ pub(crate) struct Provider {
     pub(crate) default_model: Option<String>,
     /// Where to ask, from this Mac, which models there are.
     pub(crate) models_url: Option<String>,
+    /// Names the harness takes that the model list leaves out: not checked.
+    #[serde(default)]
+    pub(crate) aliases: Vec<String>,
     #[serde(default = "default_context_window")]
     pub(crate) context_window: u64,
     #[serde(default = "default_input")]
@@ -138,7 +141,11 @@ const MAX_MODELS: usize = 200;
 const MAX_MODEL_LIST: u64 = 4 * 1024 * 1024;
 
 /// The model IDs in an OpenAI-style model list, any that is loaded first.
+/// Empty when the list says it has more pages: a part can't be checked.
 fn model_ids(list: &serde_json::Value) -> Vec<String> {
+    if list["has_more"] == true {
+        return Vec::new();
+    }
     let mut models: Vec<_> = list["data"].as_array().into_iter().flatten().collect();
     models.sort_by_key(|model| model["status"]["value"] != "loaded");
     models
@@ -146,14 +153,31 @@ fn model_ids(list: &serde_json::Value) -> Vec<String> {
         .filter_map(|model| model["id"].as_str())
         // "{{" would look like a placeholder in the harness's config.
         .filter(|id| !id.is_empty() && !id.contains("{{") && !id.contains(char::is_control))
-        .take(MAX_MODELS)
         .map(str::to_string)
         .collect()
 }
 
-/// Ask a provider which models it has. Empty when it can't say: the list is
-/// a convenience, and a server that is down is reported by `check_health`.
-pub(crate) fn list_models(provider: &Provider) -> Vec<String> {
+/// The headers to ask for the model list with: the key, as the gateway
+/// sends it, and any values the gateway appends.
+fn list_headers(provider: &Provider, key: Option<&str>) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    if let (Some(key), Some(header)) = (key, &provider.auth_header) {
+        let format = provider.auth_format.as_deref().unwrap_or("{}");
+        headers.push((header.clone(), format.replace("{}", key)));
+    }
+    headers.extend(
+        provider
+            .append
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    headers
+}
+
+/// Ask a provider which models it has, with its key if it takes one. Empty
+/// when it can't say (down, or the key refused): nothing is checked then, and
+/// a server that is down is reported by `check_health`.
+pub(crate) fn list_models(provider: &Provider, key: Option<&str>) -> Vec<String> {
     let Some(url) = &provider.models_url else {
         return Vec::new();
     };
@@ -161,7 +185,11 @@ pub(crate) fn list_models(provider: &Provider) -> Vec<String> {
         .timeout(Duration::from_secs(5))
         .redirects(0)
         .build();
-    let Ok(response) = agent.get(url).call() else {
+    let mut request = agent.get(url);
+    for (name, value) in list_headers(provider, key) {
+        request = request.set(&name, &value);
+    }
+    let Ok(response) = request.call() else {
         return Vec::new();
     };
     serde_json::from_reader(response.into_reader().take(MAX_MODEL_LIST))
@@ -169,8 +197,24 @@ pub(crate) fn list_models(provider: &Provider) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The most listed models named when one asked for is not there.
+const MAX_MODELS_NAMED: usize = 10;
+
+/// The listed model that `asked` names, in the server's spelling: the same
+/// name in any case, or, without a tag, the one tagged `:latest` (Ollama).
+fn find_listed(asked: &str, listed: &[String]) -> Option<String> {
+    let latest = format!("{asked}:latest");
+    let untagged = !asked.contains(':');
+    listed
+        .iter()
+        .find(|id| id.eq_ignore_ascii_case(asked))
+        .or_else(|| listed.iter().find(|id| untagged && id.eq_ignore_ascii_case(&latest)))
+        .cloned()
+}
+
 /// The model to start with, and all that the harness can offer, that one
-/// first.
+/// first. When the server lists models, the model must be one of them or an
+/// alias. A cloud provider offers only that one: its list is too long.
 pub(crate) fn choose_model(
     name: &str,
     provider: &Provider,
@@ -185,10 +229,27 @@ pub(crate) fn choose_model(
             "{name} lists no models. Name one with `--{name}=MODEL`, or check the server."
         ));
     };
+    let alias = provider.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&model));
+    let model = if listed.is_empty() || alias {
+        model
+    } else if let Some(id) = find_listed(&model, &listed) {
+        id
+    } else {
+        let mut has = listed[..listed.len().min(MAX_MODELS_NAMED)].join(", ");
+        if listed.len() > MAX_MODELS_NAMED {
+            has += &format!(", and {} more", listed.len() - MAX_MODELS_NAMED);
+        }
+        return Err(fail!("{name} has no model \"{model}\". It has: {has}."));
+    };
     let mut models = vec![model.clone()];
-    for id in listed {
-        if !models.contains(&id) {
-            models.push(id);
+    if !provider.cloud {
+        for id in listed {
+            if models.len() == MAX_MODELS {
+                break;
+            }
+            if !models.contains(&id) {
+                models.push(id);
+            }
         }
     }
     Ok((model, models))
@@ -280,8 +341,113 @@ mod tests {
         assert_eq!((model.as_str(), models), ("b", vec!["b".to_string(), "a".to_string()]));
         assert_eq!(choose("llamacpp", None, listed()).unwrap().0, "a");
         assert!(choose("llamacpp", None, vec![]).is_none());
-        let (model, models) = choose("ollama", None, listed()).unwrap();
-        assert_eq!((model.as_str(), models.len()), ("qwen3.8:27b", 3));
+        let listed = vec!["a".to_string(), "qwen3.8:27b".to_string()];
+        let (model, models) = choose("ollama", None, listed).unwrap();
+        assert_eq!((model.as_str(), models.len()), ("qwen3.8:27b", 2));
+    }
+
+    #[test]
+    fn a_model_the_server_does_not_list_is_refused_naming_what_it_has() {
+        let providers = load_providers().unwrap().providers;
+        let listed: Vec<String> = (1..=12).map(|i| format!("m{i}")).collect();
+        let Err(Fail(why)) = choose_model("llamacpp", &providers["llamacpp"], Some("nope".to_string()), listed) else {
+            panic!("a model the server does not have was accepted");
+        };
+        assert_eq!(
+            why,
+            "llamacpp has no model \"nope\". It has: m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, and 2 more."
+        );
+        // The provider's own default is checked too.
+        let listed = vec!["a".to_string()];
+        assert!(choose_model("ollama", &providers["ollama"], None, listed).is_err());
+    }
+
+    #[test]
+    fn a_model_name_matches_in_any_case_and_takes_the_servers_spelling() {
+        let providers = load_providers().unwrap().providers;
+        let listed = vec!["a".to_string(), "Org/Model-GGUF:Q4_K_M".to_string()];
+        let asked = Some("org/model-gguf:q4_k_m".to_string());
+        let (model, models) = choose_model("llamacpp", &providers["llamacpp"], asked, listed).unwrap();
+        assert_eq!(model, "Org/Model-GGUF:Q4_K_M");
+        assert_eq!(models, ["Org/Model-GGUF:Q4_K_M", "a"]);
+    }
+
+    #[test]
+    fn an_ollama_name_without_a_tag_matches_the_latest_tag() {
+        let providers = load_providers().unwrap().providers;
+        let listed = vec!["llama3:8b".to_string(), "llama3:latest".to_string()];
+        let asked = Some("llama3".to_string());
+        let (model, _) = choose_model("ollama", &providers["ollama"], asked, listed).unwrap();
+        assert_eq!(model, "llama3:latest");
+    }
+
+    #[test]
+    fn a_model_list_asked_for_with_a_key_sends_it_as_the_gateway_does() {
+        let providers = load_providers().unwrap().providers;
+        assert_eq!(
+            list_headers(&providers["anthropic"], Some("sk-test")),
+            [
+                ("Authorization".to_string(), "Bearer sk-test".to_string()),
+                ("anthropic-beta".to_string(), "oauth-2025-04-20".to_string()),
+            ]
+        );
+        assert!(list_headers(&providers["ollama"], None).is_empty());
+    }
+
+    #[test]
+    fn a_long_list_is_read_whole() {
+        let data: Vec<_> = (1..=500).map(|i| serde_json::json!({"id": format!("m{i}")})).collect();
+        let ids = model_ids(&serde_json::json!({ "data": data }));
+        assert_eq!((ids.len(), ids[499].as_str()), (500, "m500"));
+    }
+
+    #[test]
+    fn a_list_with_more_pages_is_taken_as_unknown() {
+        let list = serde_json::json!({"data": [{"id": "a"}], "has_more": true, "last_id": "a"});
+        assert!(model_ids(&list).is_empty());
+        let list = serde_json::json!({"data": [{"id": "a"}], "has_more": false});
+        assert_eq!(model_ids(&list), ["a"]);
+    }
+
+    #[test]
+    fn an_alias_is_taken_without_a_check() {
+        let providers = load_providers().unwrap().providers;
+        let listed = vec!["claude-sonnet-9".to_string()];
+        let (model, models) =
+            choose_model("anthropic", &providers["anthropic"], Some("Opus".to_string()), listed).unwrap();
+        assert_eq!((model.as_str(), models), ("Opus", vec!["Opus".to_string()]));
+    }
+
+    #[test]
+    fn a_long_cloud_list_is_checked_in_full_and_not_offered() {
+        let providers = load_providers().unwrap().providers;
+        let listed: Vec<String> = (1..=500).map(|i| format!("vendor/m{i}")).collect();
+        let asked = Some("vendor/m450".to_string());
+        let (model, models) = choose_model("openrouter", &providers["openrouter"], asked, listed).unwrap();
+        assert_eq!(
+            (model.as_str(), models),
+            ("vendor/m450", vec!["vendor/m450".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_local_server_offers_at_most_200_models() {
+        let providers = load_providers().unwrap().providers;
+        let listed: Vec<String> = (1..=500).map(|i| format!("m{i}")).collect();
+        let asked = Some("m450".to_string());
+        let (_, models) = choose_model("llamacpp", &providers["llamacpp"], asked, listed).unwrap();
+        assert_eq!(
+            (models.len(), models[0].as_str(), models[1].as_str()),
+            (200, "m450", "m1")
+        );
+    }
+
+    #[test]
+    fn any_model_is_taken_when_the_server_lists_none() {
+        let providers = load_providers().unwrap().providers;
+        let asked = Some("anything".to_string());
+        let (model, _) = choose_model("llamacpp", &providers["llamacpp"], asked, vec![]).unwrap();
+        assert_eq!(model, "anything");
     }
 
     #[test]
