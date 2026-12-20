@@ -8,8 +8,26 @@
 
 ## Setup
 
-Needs Rust, git, Podman, Ollama for local models, and the 1Password CLI
-(`op`) for cloud providers.
+### Requirements
+
+Always:
+
+- macOS, with git
+- Rust, to build `pen`
+- Podman, with a machine of its own (below)
+- a model: Ollama (the default), llama.cpp's `llama-server`, or a cloud key
+
+Only for some features:
+
+| For | You need |
+|---|---|
+| `--openrouter`, `--anthropic`, `--github` | the 1Password CLI (`op`), signed in, holding the key |
+| `--openrouter` | an OpenRouter API key |
+| `--anthropic` | a Claude subscription token, from `claude setup-token` |
+| `--github` | a GitHub App of your own, installed on the repo ([GitHub](#github)) and an `origin` on github.com |
+| task panes (`pen-task`) | starting `pen` from a [Rex](https://www.superlogical.com/rex) terminal |
+
+### Install
 
 Give it its own Podman machine, sharing only the folder your repos are in,
 with more than the default 2 GiB of memory (agents get killed in that):
@@ -127,16 +145,6 @@ The repo's `origin` must be on github.com. There is no signing key in the
 sandbox, so the agent is told to publish its commits through GitHub's API:
 GitHub signs those as the App, and they show as verified. A plain `git push`
 still works, with unsigned commits under your git name and email.
-
-## Several repos
-
-`pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
-repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
-path. A protected repo inside it is kept out: hidden like a secret, and listed at
-launch. Every repo's hide patterns apply
-to the whole folder. With `--github` the one token covers the repos found
-there, which must share one GitHub owner; one without a GitHub `origin` is
-left out. The agent can't create new repos (`git init`, `git clone`).
 
 ## Several repos
 
