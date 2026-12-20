@@ -7,11 +7,11 @@ A harness folder holds:
 
 - `Containerfile`: the image, with the agent and common tools. To support
   add-on packages, install each name in the `PACKAGES` build argument
-  (space-separated, from the `<name>.packages` setting). Install the
-  system packages named in the `TOOLS` build argument (space-separated,
-  from the `tools` setting) too, and the npm packages in `NPM_TOOLS` (the
-  ones marked `npm:` there). `pen --shell`
-  needs `bash` in it. The image must have a `/workspace` folder. Any `ENTRYPOINT` is ignored.
+  (space-separated, from the `<name>.packages` setting). The `tools`
+  setting is passed in two build arguments, each a space-separated list:
+  `TOOLS` for Debian packages and `NPM_TOOLS` for npm packages. Install
+  both. `pen --shell` needs `bash` in the image, and it must have a
+  `/workspace` folder. Any `ENTRYPOINT` is ignored.
 - `harness.toml`: how to start the agent (below).
 - One template per config file the agent needs.
 
