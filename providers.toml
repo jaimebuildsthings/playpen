@@ -38,6 +38,25 @@ health_hint = """
 Ollama isn't running on this Mac (nothing answered on 127.0.0.1:11434).
   Start it with `ollama serve` or open the Ollama app, or use a cloud provider such as --openrouter."""
 
+# llama.cpp's llama-server, started with `--port 8080`. It serves the one model
+# it was started with, whatever name is asked for.
+[providers.llamacpp]
+cloud = false
+upstream = "http://host.containers.internal:8080"
+# Only the OpenAI-compatible API.
+paths = ["/v1/"]
+base_path = "/v1"
+api = "openai-completions"
+thinking = "openai"
+default_model = "inkling-2-mini-abliterated"
+# Keep at or below llama-server's `-c`.
+context_window = 32768
+input = ["text", "image"]
+health = "127.0.0.1:8080"
+health_hint = """
+llama-server isn't running on this Mac (nothing answered on 127.0.0.1:8080).
+  Start it with `llama-server -hf <user>/<model> -c 32768 --port 8080`."""
+
 [providers.openrouter]
 cloud = true
 upstream = "https://openrouter.ai"
