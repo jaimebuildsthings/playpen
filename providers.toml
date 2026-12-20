@@ -22,6 +22,12 @@
 #   health, health_hint   host:port on this Mac that must answer before
 #                   launch, and what to say when it doesn't (optional)
 
+# A [[models]] table describes models by name, whichever provider serves them:
+#
+#   match            text in the model's name, in any case
+#   thinking_levels  the only levels it takes, out of minimal, low, medium,
+#                    high and xhigh. Any other is sent as the next one down
+
 # Used when no cloud provider flag is given.
 default = "ollama"
 
@@ -93,3 +99,8 @@ auth_header = "Authorization"
 auth_format = "Bearer {}"
 # Marks the request as a subscription login; the API refuses the token without it.
 append = { "anthropic-beta" = "oauth-2025-04-20" }
+
+# Its chat template fails on any other level.
+[[models]]
+match = "qwen4"
+thinking_levels = ["low", "high", "xhigh"]

@@ -463,7 +463,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
 
     // Harness config: written by the tool, mounted read-only.
-    let vars = model_vars(&provider_name, provider, &model, &models, &packages);
+    let vars = model_vars(&provider_name, providers, &model, &models, &packages);
     let command: Vec<String> = if opts.shell {
         vec!["bash".to_string()]
     } else {
