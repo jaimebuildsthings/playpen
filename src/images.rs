@@ -2,8 +2,9 @@
 
 use crate::error::{fail, Res};
 use crate::harness::harness_dir;
+use crate::paths::data_dir;
 use crate::podman::{podman, quiet};
-use crate::{hex, SELF_ROOT};
+use crate::{hex, ui, SELF_ROOT};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,10 +116,11 @@ impl Image {
         quiet(podman(conn).args(["image", "exists", &self.tag()]))
     }
 
-    /// Build the image, from scratch if `fresh`.
+    /// Build the image, from scratch if `fresh`. Podman's output is kept in
+    /// a log and shown only if the build fails, or as it comes with `-v`.
     fn build(&self, conn: &str, fresh: bool) -> Res<()> {
         let name = &self.name;
-        eprintln!("playpen: building the {name} image...");
+        let step = ui::Step::start(format!("building the {name} image"));
         let mut cmd = podman(conn);
         cmd.arg("build");
         if fresh {
@@ -131,26 +133,37 @@ impl Image {
         for (arg, value) in &self.args {
             cmd.args(["--build-arg", &format!("{arg}={value}")]);
         }
-        let built = cmd
-            .args([
-                "-t",
-                &self.tag(),
-                "-t",
-                &format!("localhost/playpen-{name}:latest"),
-                "-f",
-            ])
-            .arg(self.context.join("Containerfile"))
-            .arg(&self.context)
-            .stdin(Stdio::null())
-            .stdout(std::io::stderr())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if built {
-            Ok(())
+        cmd.args([
+            "-t",
+            &self.tag(),
+            "-t",
+            &format!("localhost/playpen-{name}:latest"),
+            "-f",
+        ])
+        .arg(self.context.join("Containerfile"))
+        .arg(&self.context)
+        .stdin(Stdio::null());
+        let log = data_dir().join("logs").join(format!("build-{name}.log"));
+        if ui::verbose() {
+            cmd.stdout(std::io::stderr());
         } else {
-            Err(fail!("Building the {name} image failed."))
+            // One file for both, so the output keeps its order.
+            let file = fs::create_dir_all(log.parent().expect("a log is always inside a folder"))
+                .and_then(|_| fs::File::create(&log))
+                .and_then(|file| Ok((file.try_clone()?, file)))
+                .map_err(|e| fail!("Cannot write {}: {e}", log.display()))?;
+            cmd.stdout(file.0).stderr(file.1);
         }
+        let built = cmd.status().map(|s| s.success()).unwrap_or(false);
+        if built {
+            step.done();
+            return Ok(());
+        }
+        drop(step);
+        if !ui::verbose() {
+            eprint!("{}", fs::read_to_string(&log).unwrap_or_default());
+        }
+        Err(fail!("Building the {name} image failed."))
     }
 
     fn ensure(&self, conn: &str) -> Res<()> {

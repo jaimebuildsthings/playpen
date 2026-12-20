@@ -25,8 +25,8 @@ case "$1 $2" in
 esac
 case "$1" in
   info) [ "$FAIL" = machine ] && { echo "cannot connect" >&2; exit 125; }; exit 0 ;;
-  build) [ "$FAIL" = build ] && exit 1; exit 0 ;;
-  image) [ "$FAIL" = build ] && exit 1; exit 0 ;;
+  build) echo "STEP 1/2: FROM noise"; echo "noise on stderr" >&2; [ "$FAIL" = build ] && exit 1; exit 0 ;;
+  image) [ "$FAIL" = build ] || [ -n "$NO_IMAGES" ] && exit 1; exit 0 ;;
   inspect) echo 10.89.7.2; exit 0 ;;
   run) ;;
   *) exit 0 ;;
@@ -418,6 +418,45 @@ fn scratch_is_given_nothing_from_this_machine() {
 }
 
 #[test]
+fn podman_build_output_shows_only_on_failure_or_with_verbose() {
+    let bench = Bench::new("quiet");
+    let out = bench.command(&["--openrouter"]).env("NO_IMAGES", "1").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let quiet = stderr(&out);
+    assert!(quiet.contains("building the gateway image"), "{quiet}");
+    assert!(!quiet.contains("STEP 1/2") && !quiet.contains("noise"), "{quiet}");
+    let out = bench
+        .command(&["-v", "--openrouter"])
+        .env("NO_IMAGES", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("STEP 1/2") && stderr(&out).contains("noise on stderr"));
+    let out = bench.command(&["--openrouter"]).env("FAIL", "build").output().unwrap();
+    let failed = stderr(&out);
+    assert!(
+        failed.contains("STEP 1/2") && failed.contains("noise on stderr"),
+        "{failed}"
+    );
+    assert!(
+        failed.trim_end().ends_with("Building the gateway image failed."),
+        "{failed}"
+    );
+}
+
+#[test]
+fn warnings_come_last_before_the_agent_starts() {
+    let bench = Bench::new("warnings");
+    let out = bench.pen(&["--scratch", "--openrouter", "--internet"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stderr(&out);
+    let lost = text.find("WARNING: your work will be lost").expect(&text);
+    let internet = text.find("WARNING: --internet").expect(&text);
+    let last_step = text.rfind("playpen: ").expect(&text);
+    assert!(lost > last_step && internet > last_step, "{text}");
+}
+
+#[test]
 fn a_failed_step_never_leads_to_an_agent() {
     for (step, message) in [
         ("machine", "isn't running or can't be reached"),
@@ -670,12 +709,12 @@ fn a_tool_group_is_added_to_the_image_only_with_its_flag() {
 
     let (built, out, fill) = run(&[]);
     assert_eq!(built, ["TOOLS=jq"]);
-    assert!(out.contains("playpen: tools: jq\n"), "{out}");
+    assert!(out.contains("Tools:        jq\n"), "{out}");
     assert!(!fill.contains("ffmpeg"));
 
     let (built, out, fill) = run(&["--video"]);
     assert_eq!(built, ["TOOLS=jq ffmpeg", "PIP_TOOLS=yt-dlp"]);
-    assert!(out.contains("playpen: tools: jq, ffmpeg, pip:yt-dlp\n"), "{out}");
+    assert!(out.contains("Tools:        jq, ffmpeg, pip:yt-dlp\n"), "{out}");
     assert!(fill.contains("jq, ffmpeg, pip:yt-dlp"), "{fill}");
 
     // Groups come in the config's order, whatever the order of the flags.
