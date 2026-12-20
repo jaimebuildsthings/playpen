@@ -94,6 +94,23 @@ pub(crate) fn check_guarded(root: &Path, conf: &Conf) -> Res<()> {
     Ok(())
 }
 
+/// Refuse to persist in the home folder itself or in `/`: the agent would
+/// be able to write to all of it. `folder` and `home` are resolved paths.
+pub(crate) fn check_persist_folder(folder: &Path, home: &Path) -> Res<()> {
+    let what = if folder == home {
+        "your home folder"
+    } else if folder.parent().is_none() {
+        "the filesystem root"
+    } else {
+        return Ok(());
+    };
+    Err(fail!(
+        "--persist: refusing to work in {what} ({}): the agent could write to all of it. \
+         Use a subfolder, such as --persist=~/notes.",
+        folder.display()
+    ))
+}
+
 /// playpen's own repo and the protected ones.
 fn guarded(conf: &Conf) -> Vec<(&'static str, PathBuf)> {
     let mut guarded = vec![("playpen's own repo", PathBuf::from(SELF_ROOT))];
@@ -535,6 +552,17 @@ mod tests {
 
     fn conf(pairs: &[(&str, &str)]) -> Conf {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn persist_refuses_the_home_folder_and_the_filesystem_root() {
+        let home = Path::new("/Users/me");
+        check_persist_folder(Path::new("/Users/me/notes"), home).unwrap();
+        check_persist_folder(Path::new("/srv/notes"), home).unwrap();
+        for bad in ["/Users/me", "/Users/me/", "/"] {
+            let err = check_persist_folder(Path::new(bad), home).unwrap_err();
+            assert!(err.0.contains("subfolder"), "{bad}: {}", err.0);
+        }
     }
 
     #[test]

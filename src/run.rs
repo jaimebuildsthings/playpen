@@ -8,15 +8,16 @@ use crate::gateway::start_gateway;
 use crate::github;
 use crate::harness::{harness_names, load_harness};
 use crate::images::{ensure_images, rebuild_images};
-use crate::paths::{data_dir, expand, real};
+use crate::paths::{data_dir, expand, home, real};
 use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
     volume_mount,
 };
 use crate::providers::{check_health, choose_model, list_models, read_key, Providers};
 use crate::repo::{
-    check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
-    org_pattern_files, pattern_files, print_hidden, print_ignored, print_shown, shown_as_committed,
+    check_guarded, check_persist_folder, check_repo, find_hidden, find_hidden_with, find_org, find_repo,
+    ignored_but_visible, nested_git, org_pattern_files, pattern_files, print_hidden, print_ignored, print_shown,
+    shown_as_committed,
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
@@ -287,6 +288,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             if !folder.is_dir() {
                 return Err(fail!("--persist: {} is not an existing folder.", folder.display()));
             }
+            check_persist_folder(&folder, &real(&home()))?;
             check_guarded(&folder, conf)?;
             folder
         }
@@ -384,7 +386,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
     if on_volume {
         eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
-        eprintln!("playpen: nothing is kept when this run ends; use --persist=FOLDER to keep it");
+        eprintln!(
+            "playpen: nothing is kept when this run ends; use --persist (this folder) or --persist=FOLDER to keep it"
+        );
     } else {
         eprintln!("playpen: {what} on {}, model {provider_name}/{model}", root.display());
         if !org_repos.is_empty() {

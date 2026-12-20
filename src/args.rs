@@ -20,7 +20,8 @@ pub(crate) struct Opts {
     pub(crate) shell: bool,
     /// Work in an empty scratch space instead of a git repo.
     pub(crate) scratch: bool,
-    /// With `--scratch`: the folder to work in, so the work is kept.
+    /// With `--scratch`: the folder to work in, so the work is kept. A bare
+    /// `--persist` gives `.`, the current folder.
     pub(crate) persist: Option<String>,
     pub(crate) passthrough: Vec<String>,
     /// The tool groups (`tools.<group>`) to add to the image for this run.
@@ -100,8 +101,11 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
         .long("persist")
         .value_name("FOLDER")
         .value_parser(NonEmptyStringValueParser::new())
+        .num_args(0..=1)
+        .require_equals(true)
+        .default_missing_value(".")
         .requires("scratch")
-        .help("With --scratch: work in FOLDER, so files and chat history are kept");
+        .help("With --scratch: work in FOLDER (default: this folder), so files and chat history are kept");
     let passthrough = Arg::new("harness_args")
         .value_name("HARNESS ARGS")
         .num_args(0..)
@@ -346,10 +350,20 @@ mod tests {
         }
         assert!(!run(&["pi", "--", "--scratch"]).scratch);
         assert_eq!(run(&["--scratch", "--persist=/a b"]).persist.as_deref(), Some("/a b"));
-        let opts = run(&["--persist", "/x", "--internet", "--scratch", "--", "-c"]);
+        let opts = run(&["--persist=/x", "--internet", "--scratch", "--", "-c"]);
         assert!(opts.internet);
         assert_eq!(opts.persist.as_deref(), Some("/x"));
         assert_eq!(opts.passthrough, ["-c"]);
+    }
+
+    #[test]
+    fn a_bare_persist_means_the_current_folder() {
+        assert_eq!(run(&["--scratch", "--persist"]).persist.as_deref(), Some("."));
+        // A value needs `=`, so a word after a bare --persist is the harness.
+        let opts = run(&["--scratch", "--persist", "pi"]);
+        assert_eq!(opts.persist.as_deref(), Some("."));
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+        assert!(cli(&["--scratch", "--persist", "/x"]).is_err());
     }
 
     #[test]
@@ -396,7 +410,8 @@ mod tests {
             &["--openrouter="],
             &["--persist=/x"],
             &["pi", "--persist=/x"],
-            &["--scratch", "--persist"],
+            &["--persist"],
+            &["pi", "--persist"],
             &["--scratch", "--persist="],
             &["scratch"],
             &["pi", "scratch"],
