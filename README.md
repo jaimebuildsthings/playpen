@@ -62,9 +62,10 @@ pen --github                    # let the agent commit, push and use gh here
 pen --org=acme                  # every repo in <root>/acme at once (or a path)
 pen pi -- --continue            # arguments after -- go to the harness
 pen --shell                     # bash in the same sandbox
+pen --video                     # add the tool group `tools.video` (see Config)
 pen scratch                     # no repo, from any folder; nothing is kept
 pen scratch --persist=~/notes   # same, working in that folder
-pen build                       # rebuild the images (updates the harness)
+pen build [--video]             # rebuild the images (updates the harness)
 pen hide [--global] '*.tfvars'  # hide more files, here or everywhere
 pen hidden                      # show what is hidden in this repo
 pen config                      # show the settings
@@ -90,6 +91,7 @@ github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
 tools = imagemagick, npm:prettier@3.6.2      # extra Debian, npm and PyPI packages, in every image
+tools.video = ffmpeg, pip:yt-dlp             # a tool group: added only with --video
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
@@ -103,6 +105,12 @@ are installed without their install scripts and PyPI ones only as wheels, so one
 that needs more may not work. Pin a version (`npm:name@1.2.3`,
 `pip:name==1.2.3`) to get the same one each time. Changing the list
 rebuilds the image on the next run.
+
+A tool group, `tools.<group>`, is a list like `tools` that a run adds with
+`--<group>`: `pen --video --pentesting` gets `tools` and both groups. Group
+names are lowercase letters, digits and hyphens, and can't be a name `pen`
+already uses as a flag, command, harness or provider. Each combination is its
+own image, built the first time it is used.
 
 playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
