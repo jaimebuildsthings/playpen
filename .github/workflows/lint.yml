@@ -1,0 +1,32 @@
+# Checks that the title and commits of a pull request follow Conventional
+# Commits. See .github/scripts/lint-commits.
+name: lint
+
+# pull_request_target runs this file and the script as they are on main, not
+# the copies in the pull request, so a pull request cannot change the check
+# that judges it. It runs no code from the pull request: it only reads the
+# title and the commit subjects through the API. A change to the check takes
+# effect once it is merged.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  lint:
+    name: conventional commits
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Lint the title and the commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/lint-commits?ref=${GITHUB_SHA}" \
+            -H "Accept: application/vnd.github.raw" > "${RUNNER_TEMP}/lint-commits"
+          bash "${RUNNER_TEMP}/lint-commits"

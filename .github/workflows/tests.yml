@@ -60,6 +60,21 @@ jobs:
       - name: Test
         run: cargo test --locked --test container
 
+  scripts:
+    name: release and lint scripts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shellcheck
+        run: shellcheck -x .github/scripts/release .github/scripts/lint-commits .github/scripts/test
+      - name: Test
+        run: .github/scripts/test
+
   badge:
     name: publish the coverage badge
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -85,3 +100,32 @@ jobs:
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -m 'Update the coverage badge'
           git push --force origin badges
+
+  # Tags a release when the merged commits call for one, and updates the
+  # formula in the tap. See .github/scripts/release. It is a job of this
+  # workflow, not a workflow of its own, so that it releases exactly the commit
+  # that passed every test, and runs only on a push to main. No third-party
+  # actions: only gh and git, which the runner already has.
+  release:
+    name: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [unit, container, scripts]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+    # The deploy key is a secret of this environment, which only main may use.
+    # A workflow that someone pushes on another branch cannot read it.
+    environment: release
+    steps:
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Write access to jaimebuildsthings/homebrew-playpen and nothing else
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/release?ref=${GITHUB_SHA}" \
+            -H "Accept: application/vnd.github.raw" > "${RUNNER_TEMP}/release"
+          bash "${RUNNER_TEMP}/release"

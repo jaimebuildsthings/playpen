@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Tests the parts of the release and lint-commits scripts that need no network:
+# how commit subjects pick a version, and how the formula and Cargo.toml are
+# read. Run from anywhere: .github/scripts/test
+
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.github/scripts/release
+source "${here}/release"
+# shellcheck source=.github/scripts/lint-commits
+source "${here}/lint-commits"
+
+failures=0
+# check NAME EXPECTED ACTUAL
+check() {
+  if [[ "$2" != "$3" ]]; then
+    printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"
+    failures=$((failures + 1))
+  fi
+}
+
+# bump_of: the largest bump among the subjects wins
+check "a breaking change after a fix is major" major "$(printf 'fix: a\nfeat(cli)!: b\n' | bump_of)"
+check "a feature after a breaking change stays major" major "$(printf 'feat!: a\nfeat: b\n' | bump_of)"
+check "a feature after a fix is minor" minor "$(printf 'fix: a\nfeat: b\n' | bump_of)"
+check "a fix after a feature stays minor" minor "$(printf 'feat: a\nfix: b\n' | bump_of)"
+check "perf is a patch" patch "$(printf 'docs: a\nperf(run): b\n' | bump_of)"
+check "chores and docs make no release" none "$(printf 'chore: a\ndocs: b\nci: c\n' | bump_of)"
+check "a type that only starts with feat is not one" none "$(printf 'feature: a\nfixup: b\n' | bump_of)"
+check "no subjects make no release" none "$(printf '' | bump_of)"
+
+# next_version
+check "major resets minor and patch" 2.0.0 "$(next_version 1.4.2 major)"
+check "minor resets patch" 1.5.0 "$(next_version 1.4.2 minor)"
+check "patch" 1.4.3 "$(next_version 1.4.2 patch)"
+check "no bump is an error" error "$(next_version 1.4.2 none || echo error)"
+
+# installed_by: the rendered template is read back as the release it installs
+sha=0123456789abcdef0123456789abcdef01234567
+rendered="$(sed -e "s/{{tag}}/v1.2.3/" -e "s/{{revision}}/${sha}/" "${here}/../formula/pen.rb")"
+check "the rendered template names its release" "1.2.3 ${sha}" "$(installed_by <<<"${rendered}")"
+check "a tarball formula names no release yet" "" "$(installed_by <<<'  url "https://example.com/v0.1.0.tar.gz"')"
+check "a tag without a revision is an error" error \
+  "$(installed_by <<<'      tag:      "v1.2.3",' || echo error)"
+check "a tag in another form is an error" error \
+  "$(installed_by <<<"      tag: \"1.2.3\",
+      revision: \"${sha}\"" || echo error)"
+
+# cargo_version: the version of the package, not of a dependency
+check "the package version" 1.2.3 "$(cargo_version <<<'[package]
+name = "playpen"
+version = "1.2.3"
+
+[dependencies]
+clap = "4"
+
+[dependencies.serde]
+version = "1"')"
+check "a dependency version before the package" 1.2.3 "$(cargo_version <<<'[dependencies.serde]
+version = "1"
+
+[package]
+version = "1.2.3"')"
+
+# subject_ok
+verdict() { if subject_ok "$1"; then echo yes; else echo no; fi; }
+for subject in "feat: add a flag" "fix(cli): exit 1" "feat(run)!: drop --old" "ci: release"; do
+  check "accepts '${subject}'" yes "$(verdict "${subject}")"
+done
+for subject in "Add a flag" "feat:add" "feat: " "Feat: add" "wip: add" "feat (cli): add" "feat(CLI): add"; do
+  check "rejects '${subject}'" no "$(verdict "${subject}")"
+done
+
+if ((failures)); then
+  echo "${failures} failed"
+  exit 1
+fi
+echo "all passed"
