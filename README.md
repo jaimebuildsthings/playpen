@@ -121,6 +121,11 @@ With a local provider, Pi's `/model` lists every model the server had when
 `pen` started. For llama.cpp, start `llama-server` without a model to have it
 offer all the downloaded ones.
 
+A local server is asked to load the model as soon as `pen` knows which one it
+is, while the images, the gateway and the container get ready, so the first
+prompt doesn't wait for it. `pen -v` says how far it got before the agent
+started.
+
 Chat history is kept per harness and repo in Podman volumes named
 `playpen-history-<harness>-<repo>`.
 

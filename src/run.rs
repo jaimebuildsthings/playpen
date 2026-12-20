@@ -13,7 +13,7 @@ use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
     volume_mount,
 };
-use crate::providers::{check_health, choose_model, list_models, read_key, Providers};
+use crate::providers::{check_health, choose_model, list_models, read_key, start_warm_up, Providers};
 use crate::repo::{
     check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
     org_pattern_files, pattern_files, shown_as_committed,
@@ -337,6 +337,16 @@ fn wait_for_agent(agent: &mut Child, conn: &str, run_name: &str) -> Option<ExitS
     }
 }
 
+/// With `-v`: how loading the model went, as far as it has got by the time
+/// the agent starts. Nothing is said after: the agent has the screen then.
+fn warm_up_text(model: &str, outcome: Option<Result<Duration, String>>) -> String {
+    match outcome {
+        None => format!("{model} is still loading."),
+        Some(Ok(took)) => format!("{model} is loaded ({}s).", took.as_secs()),
+        Some(Err(why)) => format!("{model} could not be loaded ahead: {why}"),
+    }
+}
+
 /// Warn about `.git` folders that appeared during the run.
 fn warn_planted(planted: &[String]) {
     if planted.is_empty() {
@@ -501,6 +511,12 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             check_health(provider)?;
         }
         choose_model(&provider_name, provider, asked, listed)?
+    };
+    // Loads while the images, the gateway and the container get ready.
+    let warming = if opts.shell {
+        None
+    } else {
+        start_warm_up(provider, &model)
     };
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
     // Before the summary, so it can say which repo a token is for.
@@ -767,6 +783,11 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     cmd.arg(&images.agent).args(["run", "/playpen.json", "--"]);
     cmd.args(&command).args(&opts.passthrough);
 
+    if ui::verbose() {
+        if let Some(warming) = &warming {
+            eprintln!("playpen: {}", warm_up_text(&model, warming.try_recv().ok()));
+        }
+    }
     // Last, so nothing else pushes them off the screen.
     ui::warn(&warnings(on_volume, opts.internet, github_repo.as_deref()));
     let mut agent = cmd.spawn().map_err(|e| fail!("Could not start the container: {e}"))?;
