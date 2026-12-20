@@ -104,8 +104,10 @@ own, set up once:
 4. `pen config github.app <the app's client ID>` and
    `pen config github.key op://vault/item/field`.
 
-The repo's `origin` must be on github.com. Commits are made under your git
-name and email, unsigned.
+The repo's `origin` must be on github.com. There is no signing key in the
+sandbox, so the agent is told to publish its commits through GitHub's API:
+GitHub signs those as the App, and they show as verified. A plain `git push`
+still works, with unsigned commits under your git name and email.
 
 ## Several repos
 
