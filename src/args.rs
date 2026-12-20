@@ -159,6 +159,7 @@ fn command(harnesses: &[String], providers: &[String], local: &str, groups: &[St
         .action(ArgAction::SetTrue)
         .help("Show Podman's own output as it comes");
     Command::new("pen")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Runs a coding agent in a container on the current git repo.")
         .after_help(format!("config: {}", config_file().display()))
         .arg(verbose)
@@ -345,7 +346,7 @@ mod tests {
     fn builtin_names_cover_flags_and_subcommands() {
         let names = builtin_names();
         for name in [
-            "internet", "shell", "org", "persist", "help", "scratch", "build", "config",
+            "internet", "shell", "org", "persist", "help", "version", "scratch", "build", "config",
         ] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }

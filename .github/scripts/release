@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Runs as the last job of the tests workflow, on a push to main once every test
+# job has passed, and releases the commit that was tested.
+#
+# 1. Reads which release the formula in the tap installs. The tap says what the
+#    last release was, not the tags of this repo: anyone who can push here can
+#    make a tag, but only this job and the owner can write to the tap.
+# 2. Reads the commits since that release and picks the next version: a
+#    breaking change ("!" before the colon) bumps the major number, "feat" the
+#    minor one, "fix" and "perf" the patch one. Other commit types alone do not
+#    make a release. Only subject lines count, which are what the lint check
+#    sees; main is squash-merged, so they are the titles of pull requests.
+# 3. Checks that Cargo.toml in that commit declares the same version, so that
+#    "pen --version" tells the truth. When it does not, the run fails and says
+#    which version to set: set it in a pull request, and its merge releases.
+#    This job never pushes to main.
+# 4. Tags the commit, publishes the release and makes the formula in the tap
+#    install it. The formula is written from .github/formula/pen.rb as it is in
+#    the released commit, so its install steps fit the source.
+#
+# The first release: while the formula in the tap names no tag and revision
+# (the formula from before this workflow, which pointed at a tarball), there is
+# no release to count from, and the release is the version that Cargo.toml
+# declares, whatever the commits say. After that the tap always names one.
+#
+# It refuses to run for anything but main. When a run tagged a release and then
+# failed, re-running the failed job finishes it.
+#
+# Needs GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF, a gh that is signed in and
+# may write contents, and in TAP_DEPLOY_KEY the private half of a deploy key of
+# the tap.
+
+set -euo pipefail
+
+TAP_REMOTE="${TAP_REMOTE:-git@github.com:jaimebuildsthings/homebrew-playpen.git}"
+TEMPLATE=".github/formula/pen.rb"
+WORK="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+# The host key that GitHub publishes, so that the push cannot go to another host
+GITHUB_HOST_KEY="github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+BREAKING='^[a-z]+(\([^)]*\))?!: '
+FEATURE='^feat(\([^)]*\))?: '
+FIX='^(fix|perf)(\([^)]*\))?: '
+
+# Reads one commit subject per line and prints major, minor, patch or none.
+bump_of() {
+  local line bump=none
+  while IFS= read -r line; do
+    if [[ "${line}" =~ ${BREAKING} ]]; then
+      bump=major
+    elif [[ "${line}" =~ ${FEATURE} ]]; then
+      if [[ "${bump}" != major ]]; then bump=minor; fi
+    elif [[ "${line}" =~ ${FIX} ]]; then
+      if [[ "${bump}" == none ]]; then bump="patch"; fi
+    fi
+  done
+  echo "${bump}"
+}
+
+# next_version 1.0.0 minor -> 1.1.0
+next_version() {
+  local major minor patch
+  IFS=. read -r major minor patch <<<"$1"
+  case "$2" in
+    major)
+      if ((major == 0)); then
+        minor=$((minor + 1))
+      else
+        major=$((major + 1))
+        minor=0
+      fi
+      patch=0
+      ;;
+    minor)
+      minor=$((minor + 1))
+      patch=0
+      ;;
+    patch) patch=$((patch + 1)) ;;
+    *) return 1 ;;
+  esac
+  echo "${major}.${minor}.${patch}"
+}
+
+# Reads a formula and prints the version and the commit it installs, as
+# "1.0.0 <sha>", or nothing when it names neither. Fails when it names only
+# one, or names them in a form this cannot read.
+installed_by() {
+  local text version revision
+  text="$(cat)"
+  version="$(sed -nE 's/^ *tag: *"v([0-9]+\.[0-9]+\.[0-9]+)",?$/\1/p' <<<"${text}" | head -n 1)"
+  revision="$(sed -nE 's/^ *revision: *"([0-9a-f]{40})"$/\1/p' <<<"${text}" | head -n 1)"
+  if [[ -n "${version}" && -n "${revision}" ]]; then
+    echo "${version} ${revision}"
+  elif [[ -n "${version}${revision}" ]] || grep -qE '^ *(tag|revision):' <<<"${text}"; then
+    return 1
+  fi
+}
+
+# Reads a Cargo.toml and prints the version of its package.
+cargo_version() {
+  sed -nE '/^\[package\]/,/^\[/ s/^version *= *"([^"]+)".*/\1/p' | head -n 1
+}
+
+# Loads the deploy key into an agent that lives as long as this script, and
+# then forgets it, so that the key is not written to the disk of the runner and
+# is not handed to the commands that run after this.
+use_deploy_key() {
+  local known
+  eval "$(ssh-agent -s)" >/dev/null
+  trap 'ssh-agent -k >/dev/null' EXIT
+  ssh-add -q - < <(printf '%s\n' "${TAP_DEPLOY_KEY:?}")
+  unset TAP_DEPLOY_KEY
+  known="$(mktemp "${WORK}/known.XXXXXX")"
+  echo "${GITHUB_HOST_KEY}" >"${known}"
+  export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=${known} -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
+}
+
+# tag_commit API TAG prints the commit that the tag points to, or nothing when
+# there is no such tag. It asks for the tag by its full name, so that a branch
+# of the same name cannot stand in.
+tag_commit() {
+  local type="" sha=""
+  read -r type sha < <(gh api "$1/git/ref/tags/$2" --jq '.object | "\(.type) \(.sha)"' 2>/dev/null) || true
+  if [[ "${type}" == tag ]]; then
+    sha="$(gh api "$1/git/tags/${sha}" --jq .object.sha)"
+  fi
+  echo "${sha}"
+}
+
+# relation API BASE HEAD prints how HEAD stands to BASE: ahead, identical,
+# behind or diverged.
+relation() { gh api "$1/compare/$2...$3" --jq .status; }
+
+file_at() { gh api "$1/contents/$2?ref=$3" -H "Accept: application/vnd.github.raw"; }
+
+# check_cargo_version API COMMIT VERSION fails, saying what to do, when
+# Cargo.toml in COMMIT does not declare VERSION.
+check_cargo_version() {
+  local declared
+  declared="$(file_at "$1" Cargo.toml "$2" | cargo_version)"
+  if [[ "${declared}" != "$3" ]]; then
+    echo "release: the commits since the last release make v$3, but Cargo.toml says ${declared:-no version}." >&2
+    echo "release: set version = \"$3\" in Cargo.toml (cargo updates Cargo.lock) in a pull request," >&2
+    echo "release: for example \"chore: release $3\". Its merge makes the release." >&2
+    return 1
+  fi
+}
+
+main() {
+  local api="repos/${GITHUB_REPOSITORY:?}" sha="${GITHUB_SHA:?}"
+  local dir formula installed current="" base="" status commits bump next released template
+
+  if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
+    echo "release: only main is released, not ${GITHUB_REF:-an unknown ref}" >&2
+    return 1
+  fi
+  if [[ "${TAP_REMOTE}" == git@* ]]; then use_deploy_key; fi
+
+  dir="$(mktemp -d "${WORK}/tap.XXXXXX")"
+  git clone --quiet --branch main "${TAP_REMOTE}" "${dir}"
+  formula="${dir}/Formula/pen.rb"
+  if ! installed="$(installed_by <"${formula}")"; then
+    echo "release: the formula in the tap names a tag or revision that this cannot read" >&2
+    return 1
+  fi
+
+  if [[ -z "${installed}" ]]; then
+    next="$(file_at "${api}" Cargo.toml "${sha}" | cargo_version)"
+    if [[ ! "${next}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "release: Cargo.toml declares no version of the form 1.2.3 (${next:-none})" >&2
+      return 1
+    fi
+    echo "release: the tap names no release yet; the first one is v${next}, from Cargo.toml"
+  else
+    read -r current base <<<"${installed}"
+    status="$(relation "${api}" "${base}" "${sha}")"
+    if [[ "${status}" != ahead && "${status}" != identical ]]; then
+      echo "release: the tap installs ${base}, which is not a commit of main before this one (${status})" >&2
+      return 1
+    fi
+    commits="$(gh api "${api}/compare/${base}...${sha}" --paginate \
+      --jq '.commits[].commit.message | split("\n")[0]')"
+    bump="$(bump_of <<<"${commits}")"
+    if [[ "${bump}" == none ]]; then
+      echo "release: nothing to release since v${current}"
+      return
+    fi
+    next="$(next_version "${current}" "${bump}")"
+  fi
+
+  released="$(tag_commit "${api}" "v${next}")"
+  if [[ -z "${released}" ]]; then
+    check_cargo_version "${api}" "${sha}" "${next}"
+    gh release create "v${next}" --repo "${GITHUB_REPOSITORY}" --target "${sha}" \
+      --title "v${next}" --generate-notes
+    echo "release: published v${next}"
+    released="${sha}"
+  else
+    # The tag is there but the tap does not have it: an earlier run made it and
+    # could not update the tap. Anyone who can push can make a tag as well, so
+    # it only counts when it is a commit of main after the last release, and no
+    # later than the one this run tested.
+    status="$(relation "${api}" "${released}" "${sha}")"
+    if [[ "${status}" != ahead && "${status}" != identical ]] ||
+      { [[ -n "${base}" ]] && [[ "$(relation "${api}" "${base}" "${released}")" != ahead ]]; }; then
+      echo "release: the tag v${next} exists, but not on a commit of main after ${current:+v}${current:-the start}; remove it" >&2
+      return 1
+    fi
+    check_cargo_version "${api}" "${released}" "${next}"
+    echo "release: v${next} was tagged before; updating the tap for it"
+  fi
+
+  template="$(file_at "${api}" "${TEMPLATE}" "${released}")"
+  sed -e "s/{{tag}}/v${next}/" -e "s/{{revision}}/${released}/" <<<"${template}" >"${formula}"
+  git -C "${dir}" -c user.name="github-actions[bot]" \
+    -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+    commit --quiet -m "pen ${next}" Formula/pen.rb
+  git -C "${dir}" push --quiet origin HEAD:refs/heads/main
+  echo "release: the tap now installs v${next}"
+}
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"
