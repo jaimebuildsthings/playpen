@@ -362,6 +362,12 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         .model
         .clone()
         .or_else(|| conf.get(&format!("{provider_name}.model")).cloned());
+    // Read now to ask for the model list with; it only lives in memory.
+    let key = if provider.cloud {
+        Some(read_key(&provider_name, conf)?)
+    } else {
+        None
+    };
     let (model, models) = if opts.shell {
         // No harness to choose a model for, so the server need not be up.
         let model = asked
@@ -369,7 +375,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             .unwrap_or_else(|| "any".to_string());
         (model.clone(), vec![model])
     } else {
-        let listed = list_models(provider);
+        let listed = list_models(provider, key.as_deref());
         if listed.is_empty() && asked.is_none() && provider.default_model.is_none() {
             check_health(provider)?;
         }
@@ -438,11 +444,6 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         rebuild_images(&conn, &[(harness_name.clone(), packages.clone())], &tools)?;
     }
     let images = ensure_images(&conn, &harness_name, &packages, &tools)?;
-    let key = if provider.cloud {
-        Some(read_key(&provider_name, conf)?)
-    } else {
-        None
-    };
     let mut github_repo = None;
     let github_app = if opts.github {
         let app = github::App::load(conf, &git_dirs)?;
