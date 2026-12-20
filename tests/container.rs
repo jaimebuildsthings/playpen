@@ -729,7 +729,7 @@ pen-task --close sleeper; echo "close-again exit=$?"
 "#;
     sandbox.make(".env", None);
     let out = sandbox
-        .command(&[], script)
+        .command(&["-v"], script) // `-v`: the tasks line shows only with it
         .env("PATH", &path)
         .env("REX_BLOCK", "block:test")
         .output()
@@ -933,7 +933,7 @@ rm -r node_modules web/node_modules && [ ! -e node_modules ] || echo "BROKEN cle
 echo done
 "#;
     for script in [first, second] {
-        let out = sandbox.pen(&[], script);
+        let out = sandbox.pen(&["-v"], script); // `-v`: the node_modules line shows only with it
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         assert!(stdout.contains("done"), "{stdout}\n{stderr}");
         assert!(
