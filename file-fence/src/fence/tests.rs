@@ -50,7 +50,7 @@ fn repo(git_work: bool) -> Repo {
         .with_git_work(git_work);
     let root = OwnedFd::from(fs::File::open(&dir).unwrap());
     Repo {
-        fence: Fence::new(root, policy, &hidden),
+        fence: Fence::new(root, policy, &hidden, &[]),
         dir,
     }
 }
@@ -357,4 +357,39 @@ fn ordinary_work_reaches_the_real_files() {
     refused(repo.fence.do_getattr(ino, None), libc::ESTALE);
     repo.fence.do_forget(ino, 100);
     refused(repo.fence.do_getattr(ino, None), libc::ESTALE);
+}
+
+#[test]
+fn a_shown_file_is_read_only_and_hidden_again_once_it_changes() {
+    let mut repo = repo(false);
+    let hash = |text: &str| {
+        let digest = Sha256::digest(text.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    };
+    let hidden = [".env".to_string(), "store/values".to_string()];
+    let shown = [
+        ("sub/server.pem".to_string(), hash(SECRET)),
+        // Not what it held when it was checked.
+        (".env".to_string(), hash("something else")),
+    ];
+    let names = shown.clone().map(|(name, _)| name);
+    let policy = Policy::new(crate::rules::DEFAULT_PATTERNS, &hidden)
+        .unwrap()
+        .with_shown(&names);
+    let root = OwnedFd::from(fs::File::open(&repo.dir).unwrap());
+    repo.fence = Fence::new(root, policy, &hidden, &shown);
+
+    refused(repo.find(".env"), libc::ENOENT);
+    assert_eq!(repo.read("sub/server.pem").unwrap(), SECRET);
+    let ino = repo.find("sub/server.pem").unwrap();
+    refused(repo.fence.do_open(ino, libc::O_WRONLY), libc::EROFS);
+    refused(repo.remove("sub/server.pem", false), libc::EROFS);
+    refused(repo.rename("readme.md", "sub/server.pem"), libc::EROFS);
+
+    // Changed on the Mac: neither its name nor an open handle shows the new content.
+    let open = repo.fence.do_open(ino, libc::O_RDONLY).unwrap();
+    fs::write(repo.dir.join("sub/server.pem"), "a new and longer secret").unwrap();
+    refused(repo.fence.do_read(open, 0, 4096), libc::EACCES);
+    refused(repo.fence.do_open(ino, libc::O_RDONLY), libc::ENOENT);
+    assert_eq!(repo.list("sub"), [".", "..", "plain.txt"]);
 }
