@@ -71,7 +71,7 @@ anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude
 github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
-tools = imagemagick, npm:rea-agents@7.2.0    # extra Debian and npm packages, in every image
+tools = imagemagick, npm:prettier@3.6.2      # extra Debian and npm packages, in every image
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
