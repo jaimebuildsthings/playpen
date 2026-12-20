@@ -524,7 +524,10 @@ echo "github $(curl -s -m 15 -o /dev/null -w '%{http_code}' https://api.github.c
         "{stdout}\n{stderr}"
     );
     if online() {
-        assert!(stdout.contains("github 200"), "{stdout}");
+        // Any answer will do: GitHub refuses (403) an address that has asked
+        // too often, as shared CI runners do. curl prints 000 without one.
+        let status = stdout.lines().find_map(|line| line.strip_prefix("github "));
+        assert!(status.is_some_and(|status| status != "000"), "{stdout}");
     }
     // On the Mac: the commit is there, and nothing git would run was touched.
     assert_eq!(
