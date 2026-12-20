@@ -155,40 +155,57 @@ impl App {
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
-    /// A new token that works on these repos only.
-    fn mint(&self) -> Res<String> {
+    /// A proof, signed with the app's key, that a request comes from the app.
+    /// It lasts minutes.
+    fn jwt(&self) -> Res<String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let claims = json!({ "iat": now.saturating_sub(60), "exp": now + 540, "iss": self.id });
-        let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
-            .map_err(|e| fail!("--github: could not sign with the app's key: {e}"))?;
-        let said = |answer: &Value| answer["message"].as_str().unwrap_or("no reason given").to_string();
+        jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
+            .map_err(|e| fail!("--github: could not sign with the app's key: {e}"))
+    }
 
+    /// The app's installation on these repos, from GitHub's answer.
+    fn installation(&self, status: u16, answer: &Value) -> Res<u64> {
+        match (status, answer["id"].as_u64()) {
+            (200, Some(id)) => Ok(id),
+            (404, _) => Err(fail!("--github: the GitHub App is not installed on {}.", self.repo())),
+            (401, _) => Err(fail!(
+                "--github: GitHub refused the app's key ({}). Check `github.app` and `github.key`.",
+                said(answer)
+            )),
+            _ => Err(fail!("--github: GitHub answered {status}: {}", said(answer))),
+        }
+    }
+
+    /// A new token that works on these repos only.
+    fn mint(&self) -> Res<String> {
+        let jwt = self.jwt()?;
         let path = format!("/repos/{}/{}/installation", self.owner, self.repos[0]);
         let (status, answer) = self.call("GET", &path, &jwt, None)?;
-        let installation = match (status, answer["id"].as_u64()) {
-            (200, Some(id)) => id,
-            (404, _) => return Err(fail!("--github: the GitHub App is not installed on {}.", self.repo())),
-            (401, _) => {
-                return Err(fail!(
-                    "--github: GitHub refused the app's key ({}). Check `github.app` and `github.key`.",
-                    said(&answer)
-                ))
-            }
-            _ => return Err(fail!("--github: GitHub answered {status}: {}", said(&answer))),
-        };
+        let installation = self.installation(status, &answer)?;
         let path = format!("/app/installations/{installation}/access_tokens");
         let (status, answer) = self.call("POST", &path, &jwt, Some(json!({ "repositories": self.repos })))?;
-        match answer["token"].as_str() {
-            // It goes to the gateway as one line of JSON, then into HTTP headers.
-            Some(token) if status == 201 && !token.is_empty() && token.chars().all(|c| c.is_ascii_graphic()) => {
-                Ok(token.to_string())
-            }
-            _ => Err(fail!("--github: GitHub gave no token ({status}: {}).", said(&answer))),
-        }
+        token(status, &answer)
     }
 
     fn revoke(&self, token: &str) -> bool {
         matches!(self.call("DELETE", "/installation/token", token, None), Ok((204, _)))
+    }
+}
+
+/// GitHub's reason for an answer.
+fn said(answer: &Value) -> String {
+    answer["message"].as_str().unwrap_or("no reason given").to_string()
+}
+
+/// The token in GitHub's answer to a request for one.
+fn token(status: u16, answer: &Value) -> Res<String> {
+    match answer["token"].as_str() {
+        // It goes to the gateway as one line of JSON, then into HTTP headers.
+        Some(token) if status == 201 && !token.is_empty() && token.chars().all(|c| c.is_ascii_graphic()) => {
+            Ok(token.to_string())
+        }
+        _ => Err(fail!("--github: GitHub gave no token ({status}: {}).", said(answer))),
     }
 }
 
@@ -278,6 +295,7 @@ impl Drop for Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonwebtoken::{DecodingKey, Validation};
 
     #[test]
     fn remotes_on_github_are_understood() {
@@ -293,18 +311,87 @@ mod tests {
         }
     }
 
-    /// The key formats `openssl` writes are the ones GitHub hands out.
+    /// An app key as `openssl` writes it, the format GitHub hands out, and
+    /// the public half to check signatures with.
+    fn app_key() -> (EncodingKey, DecodingKey) {
+        let openssl = |args: &[&str], input: &[u8]| {
+            let mut child = Command::new("openssl")
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "openssl {args:?}");
+            out.stdout
+        };
+        let private = openssl(&["genrsa", "2048"], b"");
+        let public = openssl(&["rsa", "-pubout"], &private);
+        (
+            EncodingKey::from_rsa_pem(&private).unwrap(),
+            DecodingKey::from_rsa_pem(&public).unwrap(),
+        )
+    }
+
+    fn app(key: EncodingKey) -> App {
+        App {
+            api: "http://unused".to_string(),
+            id: "Iv1.test".to_string(),
+            key,
+            owner: "me".to_string(),
+            repos: vec!["site".to_string(), "web".to_string()],
+        }
+    }
+
     #[test]
-    fn a_generated_key_signs() {
-        let made = Command::new("openssl")
-            .args(["genrsa", "2048"])
-            .stderr(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(made.status.success());
-        let key = EncodingKey::from_rsa_pem(&made.stdout).unwrap();
-        let jwt = jsonwebtoken::encode(&Header::new(Algorithm::RS256), &json!({ "iss": "x" }), &key).unwrap();
-        assert_eq!(jwt.split('.').count(), 3);
+    fn requests_are_signed_as_the_app_with_its_key() {
+        let (key, public) = app_key();
+        let jwt = app(key).jwt().ok().unwrap();
+        let mut check = Validation::new(Algorithm::RS256);
+        check.set_issuer(&["Iv1.test"]);
+        // The signature, the issuer, and that it has not expired.
+        if let Err(error) = jsonwebtoken::decode::<Value>(&jwt, &public, &check) {
+            panic!("{jwt}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_from_github_is_an_error_naming_why() {
+        let app = app(app_key().0);
+        assert_eq!(app.installation(200, &json!({"id": 7})).ok(), Some(7));
+        for (status, answer, message) in [
+            (404, json!({}), "not installed on 2 repos of me"),
+            (401, json!({"message": "bad key"}), "refused the app's key (bad key)"),
+            (200, json!("not an object"), "GitHub answered 200: no reason given"),
+            (500, json!({"message": "down"}), "GitHub answered 500: down"),
+        ] {
+            match app.installation(status, &answer) {
+                Ok(id) => panic!("{message}: got {id}"),
+                Err(Fail(why)) => assert!(why.contains(message), "{message}: {why}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_plain_token_from_github_is_taken() {
+        assert_eq!(
+            token(201, &json!({"token": "ghs_FAKE1"})).ok().as_deref(),
+            Some("ghs_FAKE1")
+        );
+        for (status, answer) in [
+            (403, json!({"token": "ghs_FAKE1", "message": "no"})),
+            (201, json!({})),
+            (201, json!({"token": ""})),
+            (201, json!({"token": "ghs_a\nb"})),
+            (201, json!({"token": "ghs_a b"})),
+        ] {
+            match token(status, &answer) {
+                Ok(token) => panic!("{answer}: got {token:?}"),
+                Err(Fail(why)) => assert!(why.contains("GitHub gave no token"), "{why}"),
+            }
+        }
     }
 
     #[test]
