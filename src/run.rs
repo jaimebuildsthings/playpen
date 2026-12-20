@@ -339,10 +339,11 @@ fn wait_for_agent(agent: &mut Child, conn: &str, run_name: &str) -> Option<ExitS
 
 /// With `-v`: how loading the model went, as far as it has got by the time
 /// the agent starts. Nothing is said after: the agent has the screen then.
-fn warm_up_text(model: &str, outcome: Option<Result<Duration, String>>) -> String {
+fn warm_up_text(model: &str, outcome: Option<crate::providers::WarmUp>) -> String {
     match outcome {
         None => format!("{model} is still loading."),
-        Some(Ok(took)) => format!("{model} is loaded ({}s).", took.as_secs()),
+        Some(Ok(Some(took))) => format!("{model} is loaded ({}s).", took.as_secs()),
+        Some(Ok(None)) => format!("{model} was loaded already."),
         Some(Err(why)) => format!("{model} could not be loaded ahead: {why}"),
     }
 }

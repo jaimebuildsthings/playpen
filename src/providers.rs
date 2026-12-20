@@ -274,7 +274,18 @@ const WARM_UP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Start loading the model into memory, in the background, so that the first
 /// prompt doesn't wait for it. Never blocks or fails the run: the receiver
 /// gets how long the load took, or why it didn't happen.
-pub(crate) fn start_warm_up(provider: &Provider, model: &str) -> Option<Receiver<Result<Duration, String>>> {
+/// Whether a refused load says the model is in memory already, as
+/// llama-server's router answers for a running model.
+fn already_loaded(body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    body.contains("already running") || body.contains("already loaded")
+}
+
+/// What a warm-up came to: how long the load took, `None` if the model was
+/// in memory already, or why it failed.
+pub(crate) type WarmUp = Result<Option<Duration>, String>;
+
+pub(crate) fn start_warm_up(provider: &Provider, model: &str) -> Option<Receiver<WarmUp>> {
     let (url, body) = warm_up_request(provider, model)?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -289,7 +300,15 @@ pub(crate) fn start_warm_up(provider: &Provider, model: &str) -> Option<Receiver
             .set("Content-Type", "application/json")
             .send_string(&body.to_string())
         {
-            Ok(_) => Ok(started.elapsed()),
+            Ok(_) => Ok(Some(started.elapsed())),
+            Err(ureq::Error::Status(code, response)) => {
+                let text = response.into_string().unwrap_or_default();
+                if already_loaded(&text) {
+                    Ok(None)
+                } else {
+                    Err(format!("{url}: status code {code} {}", text.trim()))
+                }
+            }
             Err(e) => Err(e.to_string()),
         };
         // Nobody may be listening any more: the run went on without it.
@@ -538,5 +557,14 @@ mod tests {
             panic!("a server that is down was taken as having loaded the model");
         };
         assert!(why.contains("127.0.0.1:1"), "{why}");
+    }
+
+    #[test]
+    fn a_model_already_in_memory_is_not_a_failure() {
+        assert!(already_loaded(
+            r#"{"error":{"code":400,"message":"model is already running","type":"invalid_request_error"}}"#
+        ));
+        assert!(already_loaded("Model already loaded"));
+        assert!(!already_loaded(r#"{"error":{"message":"model not found"}}"#));
     }
 }
