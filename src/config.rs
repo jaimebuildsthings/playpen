@@ -113,6 +113,7 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
             "root",
             "protect",
             "harness",
+            "provider",
             "connection",
             "tools",
             "github.app",
@@ -134,6 +135,23 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
         packages(conf, &harness)?;
     }
     tools(conf)?;
+    if let Some(name) = conf.get("provider") {
+        let Some(provider) = providers.providers.get(name) else {
+            return Err(fail!("{}: `provider`: there is no provider `{name}`.", file.display()));
+        };
+        let harness = default_harness(conf);
+        if let Some(allowed) = provider
+            .harnesses
+            .as_ref()
+            .filter(|allowed| !allowed.contains(&harness))
+        {
+            return Err(fail!(
+                "{}: `provider = {name}` only works with: {}. Set `harness` to match first.",
+                file.display(),
+                allowed.join(", ")
+            ));
+        }
+    }
     let root = conf.get("root").map(String::as_str);
     let protect = conf.get("protect").map(String::as_str).unwrap_or("");
     for folder in root
@@ -169,6 +187,16 @@ pub(crate) fn connection(conf: &Conf) -> String {
 /// The harness to use when none is named (`harness`), or `pi`.
 pub(crate) fn default_harness(conf: &Conf) -> String {
     conf.get("harness").cloned().unwrap_or_else(|| "pi".to_string())
+}
+
+/// The provider to use when no provider flag is given. The `provider`
+/// setting goes with the default harness, as a pair; any other harness gets
+/// the built-in default, a local provider.
+pub(crate) fn default_provider(conf: &Conf, providers: &Providers, harness: &str) -> String {
+    conf.get("provider")
+        .filter(|_| harness == default_harness(conf))
+        .unwrap_or(&providers.default)
+        .clone()
 }
 
 /// The add-on packages (plugins) the user wants in a harness's image, from

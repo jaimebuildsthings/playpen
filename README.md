@@ -59,6 +59,7 @@ pen config --unset root         # remove one
 root = ~/Code                                # only open repos under this folder
 protect = ~/Code/dotfiles, ~/Code/x          # never open these repos
 harness = pi                                 # harness for plain `pen`
+provider = openrouter                        # provider for that harness (default: local)
 connection = playpen                         # Podman machine to run in (default)
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto

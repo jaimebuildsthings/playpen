@@ -105,6 +105,8 @@ fn unclear_config_is_an_error() {
             "is not a package name",
         ),
         ("noharness", "nope.packages = npm:x\n", "unknown setting"),
+        ("noprovider", "provider = nope\n", "there is no provider"),
+        ("pair", "provider = anthropic\n", "only works with: claude"),
         ("tool", "tools = jq, --allow-unauthenticated\n", "is not a package name"),
         ("toolshell", "tools = jq;id\n", "is not a package name"),
     ] {
@@ -210,6 +212,24 @@ fn a_subscription_provider_is_refused_for_other_harnesses() {
     let out = pen(&dir, &conf, &["pi", "--anthropic"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("only works with: claude"), "{}", stderr(&out));
+}
+
+#[test]
+fn the_provider_setting_goes_with_the_default_harness() {
+    // The connection does not exist, so every run stops before a container.
+    let config = "harness = claude\nprovider = anthropic\nconnection = playpen-test-none\n";
+    let (dir, conf) = setup("pair-run", config);
+    git_init(&dir);
+    for (args, model) in [
+        (&[][..], "model anthropic/"),
+        (&["claude"], "model anthropic/"),
+        (&["--ollama"], "model ollama/"),
+        (&["pi"], "model ollama/"),
+    ] {
+        let out = pen(&dir, &conf, args);
+        assert_ne!(out.status.code(), Some(0), "{args:?}");
+        assert!(stderr(&out).contains(model), "{args:?}: {}", stderr(&out));
+    }
 }
 
 #[test]
