@@ -7,6 +7,7 @@ use crate::SELF_ROOT;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -31,7 +32,10 @@ pub(crate) struct Provider {
     pub(crate) base_path: String,
     pub(crate) api: String,
     pub(crate) thinking: String,
-    pub(crate) default_model: String,
+    /// The model the server has loaded, or lists first, when not given.
+    pub(crate) default_model: Option<String>,
+    /// Where to ask, from this Mac, which models there are.
+    pub(crate) models_url: Option<String>,
     #[serde(default = "default_context_window")]
     pub(crate) context_window: u64,
     #[serde(default = "default_input")]
@@ -82,6 +86,67 @@ pub(crate) fn check_health(provider: &Provider) -> Res<()> {
     }))
 }
 
+/// The most models offered to a harness, and the largest list read.
+const MAX_MODELS: usize = 200;
+const MAX_MODEL_LIST: u64 = 4 * 1024 * 1024;
+
+/// The model IDs in an OpenAI-style model list, any that is loaded first.
+fn model_ids(list: &serde_json::Value) -> Vec<String> {
+    let mut models: Vec<_> = list["data"].as_array().into_iter().flatten().collect();
+    models.sort_by_key(|model| model["status"]["value"] != "loaded");
+    models
+        .iter()
+        .filter_map(|model| model["id"].as_str())
+        // "{{" would look like a placeholder in the harness's config.
+        .filter(|id| !id.is_empty() && !id.contains("{{") && !id.contains(char::is_control))
+        .take(MAX_MODELS)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Ask a provider which models it has. Empty when it can't say: the list is
+/// a convenience, and a server that is down is reported by `check_health`.
+pub(crate) fn list_models(provider: &Provider) -> Vec<String> {
+    let Some(url) = &provider.models_url else {
+        return Vec::new();
+    };
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .redirects(0)
+        .build();
+    let Ok(response) = agent.get(url).call() else {
+        return Vec::new();
+    };
+    serde_json::from_reader(response.into_reader().take(MAX_MODEL_LIST))
+        .map(|list| model_ids(&list))
+        .unwrap_or_default()
+}
+
+/// The model to start with, and all that the harness can offer, that one
+/// first.
+pub(crate) fn choose_model(
+    name: &str,
+    provider: &Provider,
+    asked: Option<String>,
+    listed: Vec<String>,
+) -> Res<(String, Vec<String>)> {
+    let Some(model) = asked
+        .or_else(|| provider.default_model.clone())
+        .or_else(|| listed.first().cloned())
+    else {
+        return Err(fail!(
+            "{name} lists no models. Name one with `--{name}=MODEL`, or check the server."
+        ));
+    };
+    let mut models = vec![model.clone()];
+    for id in listed {
+        if !models.contains(&id) {
+            models.push(id);
+        }
+    }
+    Ok((model, models))
+}
+
 /// Fetch the provider key from 1Password. It only ever lives in memory.
 pub(crate) fn read_key(name: &str, conf: &Conf) -> Res<String> {
     let Some(reference) = conf.get(&format!("{name}.key")) else {
@@ -116,8 +181,44 @@ mod tests {
     fn providers_file_is_valid() {
         let providers = load_providers().unwrap();
         assert_eq!(providers.default, "ollama");
-        assert_eq!(providers.providers["ollama"].default_model, "qwen3.8:27b");
+        assert_eq!(
+            providers.providers["ollama"].default_model.as_deref(),
+            Some("qwen3.8:27b")
+        );
         assert!(providers.providers["ollama"].auth_header.is_none());
         assert!(providers.providers["openrouter"].cloud);
+        // Every provider has a model to start with, or can be asked for one.
+        assert!(providers
+            .providers
+            .values()
+            .all(|p| p.default_model.is_some() || p.models_url.is_some()));
+    }
+
+    #[test]
+    fn a_loaded_model_comes_first_and_odd_names_are_dropped() {
+        let list = serde_json::json!({"data": [
+            {"id": "a", "status": {"value": "unloaded"}},
+            {"id": "b{{model}}"}, {"id": ""}, {"id": "x\ny"}, {"name": "no id"},
+            {"id": "c", "status": {"value": "loaded"}},
+            {"id": "d"},
+        ]});
+        assert_eq!(model_ids(&list), ["c", "a", "d"]);
+        assert!(model_ids(&serde_json::json!({"error": "no"})).is_empty());
+        assert!(model_ids(&serde_json::json!([])).is_empty());
+    }
+
+    #[test]
+    fn the_model_is_the_one_asked_for_then_the_default_then_the_first_listed() {
+        let providers = load_providers().unwrap().providers;
+        let listed = || vec!["a".to_string(), "b".to_string()];
+        let choose = |name: &str, asked: Option<&str>, listed| {
+            choose_model(name, &providers[name], asked.map(str::to_string), listed).ok()
+        };
+        let (model, models) = choose("llamacpp", Some("b"), listed()).unwrap();
+        assert_eq!((model.as_str(), models), ("b", vec!["b".to_string(), "a".to_string()]));
+        assert_eq!(choose("llamacpp", None, listed()).unwrap().0, "a");
+        assert!(choose("llamacpp", None, vec![]).is_none());
+        let (model, models) = choose("ollama", None, listed()).unwrap();
+        assert_eq!((model.as_str(), models.len()), ("qwen3.8:27b", 3));
     }
 }

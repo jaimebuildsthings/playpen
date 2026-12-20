@@ -36,7 +36,7 @@ pen                             # default harness, local Ollama, no internet
 pen pi                          # name the harness
 pen --openrouter [model]        # use OpenRouter instead of Ollama
 pen --ollama <model>            # local Ollama with another model
-pen --llamacpp                  # local llama.cpp: llama-server on port 8080
+pen --llamacpp [model]          # local llama.cpp: llama-server on port 8080
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
@@ -88,6 +88,10 @@ rebuilds the image on the next run.
 playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
 `PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
+
+With a local provider, Pi's `/model` lists every model the server had when
+`pen` started. For llama.cpp, start `llama-server` without a model to have it
+offer all the downloaded ones.
 
 Chat history is kept per harness and repo in Podman volumes named
 `playpen-history-<harness>-<repo>`.

@@ -47,6 +47,8 @@ files are filled in as plain text.
 ```
 {{provider}}        provider name, such as ollama
 {{model}}           model ID
+{{each_model}}      in a list, as a value of an object: that object is repeated
+                    for every model the provider offers, the selected one first
 {{base_url}}        API base URL at the gateway
 {{gateway_url}}     the gateway itself, without the provider's base path
 {{api}}             the provider's `api`

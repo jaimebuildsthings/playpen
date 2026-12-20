@@ -15,8 +15,9 @@ pub(crate) fn model_vars(
     provider_name: &str,
     provider: &Provider,
     model: &str,
+    models: &[String],
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 11] {
+) -> [(&'static str, serde_json::Value); 12] {
     use serde_json::json;
     [
         ("packages", json!(packages)),
@@ -24,6 +25,7 @@ pub(crate) fn model_vars(
         ("gateway_url", json!(format!("http://{GATEWAY_HOST}:{API_PORT}"))),
         ("provider", json!(provider_name)),
         ("model", json!(model)),
+        ("each_model", json!(models)),
         (
             "base_url",
             json!(format!("http://{GATEWAY_HOST}:{API_PORT}{}", provider.base_path)),
@@ -46,6 +48,43 @@ pub(crate) fn fill_text(text: &str, vars: &Vars) -> String {
     text
 }
 
+const EACH_MODEL: &str = "{{each_model}}";
+
+/// Repeat each object of a list that has `{{each_model}}` as a value, once
+/// for every model.
+fn repeat_for_models(items: &mut Vec<serde_json::Value>, vars: &Vars) {
+    let Some(models) = vars
+        .iter()
+        .find(|(key, _)| *key == "each_model")
+        .and_then(|(_, models)| models.as_array())
+    else {
+        return;
+    };
+    *items = std::mem::take(items)
+        .into_iter()
+        .flat_map(|item| {
+            let repeats = item
+                .as_object()
+                .is_some_and(|object| object.values().any(|value| value == EACH_MODEL));
+            if !repeats {
+                return vec![item];
+            }
+            models
+                .iter()
+                .map(|model| {
+                    let mut copy = item.clone();
+                    for value in copy.as_object_mut().into_iter().flat_map(|object| object.values_mut()) {
+                        if value == EACH_MODEL {
+                            *value = model.clone();
+                        }
+                    }
+                    copy
+                })
+                .collect()
+        })
+        .collect();
+}
+
 /// Replace placeholders inside a JSON document. A string that is exactly one
 /// placeholder takes the value's own type, so "{{input}}" becomes a list.
 fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
@@ -55,7 +94,10 @@ fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
             Some((_, value)) => *node = value.clone(),
             None => *text = fill_text(text, vars),
         },
-        Value::Array(items) => items.iter_mut().for_each(|item| fill_json(item, vars)),
+        Value::Array(items) => {
+            repeat_for_models(items, vars);
+            items.iter_mut().for_each(|item| fill_json(item, vars));
+        }
         Value::Object(map) => {
             *map = std::mem::take(map)
                 .into_iter()
@@ -122,6 +164,7 @@ mod tests {
             provider,
             &providers.providers[provider],
             model,
+            &[model.to_string(), "other/model:q4".to_string()],
             &["npm:pi-example".to_string()],
         );
         let harness = load_harness("pi").unwrap();
@@ -139,7 +182,13 @@ mod tests {
 
     fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers.providers[provider], model, &[]);
+        let vars = model_vars(
+            provider,
+            &providers.providers[provider],
+            model,
+            &[model.to_string()],
+            &[],
+        );
         let harness = load_harness("claude").unwrap();
         assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
         serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
@@ -170,6 +219,9 @@ mod tests {
         let ollama = &models["ollama"];
         assert_eq!(ollama["baseUrl"], "http://gateway.playpen:8080/v1");
         assert_eq!(ollama["models"][0]["id"], "qwen3.8:27b");
+        assert_eq!(ollama["models"][1]["id"], "other/model:q4");
+        assert_eq!(ollama["models"].as_array().unwrap().len(), 2);
+        assert_eq!(ollama["models"][1]["contextWindow"], 64000);
         assert_eq!(ollama["models"][0]["reasoning"], true);
         assert_eq!(ollama["models"][0]["contextWindow"], 64000);
         let settings = &files["/root/.pi/agent/settings.json"];
@@ -185,6 +237,7 @@ mod tests {
         assert_eq!(llamacpp["baseUrl"], "http://gateway.playpen:8080/v1");
         // Qwen4's chat template refuses "medium", the level Pi starts with.
         assert_eq!(llamacpp["models"][0]["thinkingLevelMap"]["medium"], "low");
+        assert_eq!(llamacpp["models"][1]["thinkingLevelMap"]["medium"], "low");
     }
 
     #[test]

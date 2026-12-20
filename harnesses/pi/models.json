@@ -12,7 +12,7 @@
       },
       "models": [
         {
-          "id": "{{model}}",
+          "id": "{{each_model}}",
           "reasoning": true,
           "contextWindow": "{{context_window}}",
           "input": "{{input}}"

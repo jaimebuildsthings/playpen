@@ -12,7 +12,7 @@
       },
       "models": [
         {
-          "id": "{{model}}",
+          "id": "{{each_model}}",
           "reasoning": true,
           "thinkingLevelMap": { "minimal": null, "medium": "low", "xhigh": "xhigh" },
           "contextWindow": "{{context_window}}",
