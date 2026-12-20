@@ -138,16 +138,6 @@ to the whole folder. With `--github` the one token covers the repos found
 there, which must share one GitHub owner; one without a GitHub `origin` is
 left out. The agent can't create new repos (`git init`, `git clone`).
 
-## Several repos
-
-`pen --org=FOLDER` gives the agent a folder of repos in one sandbox, each
-repo a folder in `/workspace/<folder name>`. FOLDER is a name under `root`, or a
-path. A protected repo inside it is kept out: hidden like a secret, and listed at
-launch. Every repo's hide patterns apply
-to the whole folder. With `--github` the one token covers the repos found
-there, which must share one GitHub owner; one without a GitHub `origin` is
-left out. The agent can't create new repos (`git init`, `git clone`).
-
 ## Task panes
 
 Started from a Rex terminal, the agent can open more
