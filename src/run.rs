@@ -7,7 +7,7 @@ use crate::error::{fail, Res};
 use crate::gateway::start_gateway;
 use crate::github;
 use crate::harness::{harness_names, load_harness};
-use crate::images::ensure_images;
+use crate::images::{ensure_images, rebuild_images};
 use crate::paths::{data_dir, expand, real};
 use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
@@ -434,7 +434,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if !opts.shell {
         check_health(provider)?;
     }
-    let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages, &tools)?;
+    if opts.rebuild {
+        rebuild_images(&conn, &[(harness_name.clone(), packages.clone())], &tools)?;
+    }
+    let images = ensure_images(&conn, &harness_name, &packages, &tools)?;
     let key = if provider.cloud {
         Some(read_key(&provider_name, conf)?)
     } else {

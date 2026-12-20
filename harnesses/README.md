@@ -5,13 +5,12 @@ one, copy `pi/` and change it; no rebuild of `pen` is needed.
 
 A harness folder holds:
 
-- `Containerfile`: the image, with the agent and common tools. To support
+- `Containerfile`: the image. Start it with `ARG BASE` and `FROM $BASE`, the
+  image in `../base/`, and add the agent. The base has the common tools, the
+  packages from the `tools` setting and the `/workspace` folder. To support
   add-on packages, install each name in the `PACKAGES` build argument
-  (space-separated, from the `<name>.packages` setting). Install the
-  system packages named in the `TOOLS` build argument (space-separated,
-  from the `tools` setting) too, and the npm and PyPI packages in
-  `NPM_TOOLS` and `PIP_TOOLS` (the ones marked `npm:` and `pip:` there). `pen --shell`
-  needs `bash` in it. The image must have a `/workspace` folder. Any `ENTRYPOINT` is ignored.
+  (space-separated, from the `<name>.packages` setting). Any `ENTRYPOINT` is
+  ignored.
 - `harness.toml`: how to start the agent (below).
 - One template per config file the agent needs.
 

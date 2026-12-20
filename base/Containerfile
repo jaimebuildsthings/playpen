@@ -1,0 +1,36 @@
+# What every harness image starts from: common tools, and those from the
+# `tools` setting. `pen` builds it first and passes its tag on as `BASE`.
+FROM docker.io/library/node:24-bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl fd-find file git jq less make patch procps \
+      python3 ripgrep tree unzip \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+ && git config --system --add safe.directory '*' \
+ && rm -rf /var/lib/apt/lists/*
+# System packages from the `tools` setting.
+ARG TOOLS=""
+RUN if [ -n "$TOOLS" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends $TOOLS \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+# npm packages from the `tools` setting, the ones marked `npm:`.
+ARG NPM_TOOLS=""
+RUN if [ -n "$NPM_TOOLS" ]; then \
+      npm install -g --ignore-scripts $NPM_TOOLS \
+      && rm -rf /root/.npm; \
+    fi
+# PyPI packages from the `tools` setting, the ones marked `pip:`. Only ready-made
+# wheels: building one would run its setup code. `set -f`: names can have [].
+ARG PIP_TOOLS=""
+RUN if [ -n "$PIP_TOOLS" ]; then \
+      set -f \
+      && apt-get update \
+      && apt-get install -y --no-install-recommends python3-pip \
+      && rm -rf /var/lib/apt/lists/* \
+      && pip install --break-system-packages --no-cache-dir --only-binary :all: $PIP_TOOLS; \
+    fi
+# The fence is mounted here. Not every Podman makes the folder for WORKDIR.
+RUN mkdir -p /workspace
+WORKDIR /workspace
