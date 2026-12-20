@@ -3,6 +3,10 @@ name = "playpen"
 version = "0.1.0"
 edition = "2021"
 description = "Run a coding agent in a locked-down container on the current git repo"
+license = "MIT"
+repository = "https://github.com/jaimebuildsthings/playpen"
+readme = "README.md"
+publish = false
 
 [[bin]]
 name = "pen"
