@@ -2,7 +2,7 @@
 
 use crate::error::{fail, Res};
 use crate::harness::{harness_dir, ConfigFile};
-use crate::providers::Provider;
+use crate::providers::Providers;
 use crate::{API_PORT, GATEWAY_HOST, PROXY_PORT};
 use std::fs;
 use std::path::Path;
@@ -13,12 +13,14 @@ pub(crate) type Vars = [(&'static str, serde_json::Value)];
 /// What harness templates can refer to.
 pub(crate) fn model_vars(
     provider_name: &str,
-    provider: &Provider,
+    providers: &Providers,
     model: &str,
     models: &[String],
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 12] {
+) -> [(&'static str, serde_json::Value); 13] {
     use serde_json::json;
+    let provider = &providers.providers[provider_name];
+    let levels: Vec<_> = models.iter().map(|model| providers.thinking_levels(model)).collect();
     [
         ("packages", json!(packages)),
         ("proxy_url", json!(format!("http://{GATEWAY_HOST}:{PROXY_PORT}"))),
@@ -32,6 +34,7 @@ pub(crate) fn model_vars(
         ),
         ("api", json!(provider.api)),
         ("thinking", json!(provider.thinking)),
+        ("each_thinking_levels", json!(levels)),
         ("context_window", json!(provider.context_window)),
         ("context_tokens", json!(provider.context_window.to_string())),
         ("input", json!(provider.input)),
@@ -48,34 +51,31 @@ pub(crate) fn fill_text(text: &str, vars: &Vars) -> String {
     text
 }
 
-const EACH_MODEL: &str = "{{each_model}}";
-
-/// Repeat each object of a list that has `{{each_model}}` as a value, once
-/// for every model.
+/// Repeat each object of a list that has an `{{each_...}}` placeholder as a
+/// value, once for every model. Those hold one value per model.
 fn repeat_for_models(items: &mut Vec<serde_json::Value>, vars: &Vars) {
-    let Some(models) = vars
+    let lists: Vec<_> = vars
         .iter()
-        .find(|(key, _)| *key == "each_model")
-        .and_then(|(_, models)| models.as_array())
-    else {
-        return;
-    };
+        .filter(|(key, _)| key.starts_with("each_"))
+        .filter_map(|(key, values)| Some((format!("{{{{{key}}}}}"), values.as_array()?)))
+        .collect();
+    let list_for = |value: &serde_json::Value| lists.iter().find(|(name, _)| value == name).map(|(_, list)| *list);
     *items = std::mem::take(items)
         .into_iter()
         .flat_map(|item| {
-            let repeats = item
+            let count = item
                 .as_object()
-                .is_some_and(|object| object.values().any(|value| value == EACH_MODEL));
-            if !repeats {
+                .and_then(|object| object.values().find_map(list_for))
+                .map(Vec::len);
+            let Some(count) = count else {
                 return vec![item];
-            }
-            models
-                .iter()
-                .map(|model| {
+            };
+            (0..count)
+                .map(|index| {
                     let mut copy = item.clone();
                     for value in copy.as_object_mut().into_iter().flat_map(|object| object.values_mut()) {
-                        if value == EACH_MODEL {
-                            *value = model.clone();
+                        if let Some(list) = list_for(value) {
+                            *value = list[index].clone();
                         }
                     }
                     copy
@@ -162,7 +162,7 @@ mod tests {
         let providers = load_providers().unwrap();
         let vars = model_vars(
             provider,
-            &providers.providers[provider],
+            &providers,
             model,
             &[model.to_string(), "other/model:q4".to_string()],
             &["npm:pi-example".to_string()],
@@ -182,13 +182,7 @@ mod tests {
 
     fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(
-            provider,
-            &providers.providers[provider],
-            model,
-            &[model.to_string()],
-            &[],
-        );
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
         let harness = load_harness("claude").unwrap();
         assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
         serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
@@ -231,13 +225,19 @@ mod tests {
     }
 
     #[test]
-    fn pi_llamacpp_config_sends_only_thinking_levels_the_model_takes() {
-        let files = pi_config("llamacpp", "local");
-        let llamacpp = &files["/root/.pi/agent/models.json"]["providers"]["llamacpp"];
-        assert_eq!(llamacpp["baseUrl"], "http://gateway.playpen:8080/v1");
-        // Qwen4's chat template refuses "medium", the level Pi starts with.
-        assert_eq!(llamacpp["models"][0]["thinkingLevelMap"]["medium"], "low");
-        assert_eq!(llamacpp["models"][1]["thinkingLevelMap"]["medium"], "low");
+    fn pi_config_sends_only_thinking_levels_the_model_takes() {
+        for provider in ["llamacpp", "ollama"] {
+            let levels = |model: &str| {
+                let files = pi_config(provider, model);
+                let models = &files["/root/.pi/agent/models.json"]["providers"][provider]["models"];
+                // Each model gets its own levels, not those of the first.
+                assert_eq!(models[1]["thinkingLevelMap"], serde_json::json!({}));
+                models[0]["thinkingLevelMap"].clone()
+            };
+            // Qwen4's chat template refuses "medium", the level Pi starts with.
+            assert_eq!(levels("x/Qwen4-35B:q4")["medium"], "low");
+            assert_eq!(levels("x/inkling"), serde_json::json!({}));
+        }
     }
 
     #[test]
