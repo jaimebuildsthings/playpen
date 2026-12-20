@@ -36,7 +36,7 @@ pen                             # default harness, local Ollama, no internet
 pen pi                          # name the harness
 pen --openrouter [model]        # use OpenRouter instead of Ollama
 pen --ollama <model>            # local Ollama with another model
-pen --llamacpp                  # local llama.cpp: llama-server on port 8080
+pen --llamacpp [model]          # local llama.cpp: llama-server on port 8080
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
@@ -71,7 +71,7 @@ anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude
 github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
-tools = librsvg2-bin, imagemagick            # extra system packages, in every image
+tools = imagemagick, npm:prettier@3.6.2      # extra Debian, npm and PyPI packages, in every image
 ```
 
 Packages are installed when the image is built (`pen build` updates them)
@@ -79,12 +79,20 @@ and run inside the same sandbox as the agent. Anything in them that needs
 the web, such as `pi-web-access` or the tools `pi-lens` downloads, works only
 with `--internet`.
 
-`tools` are Debian package names for the stock images. Changing the list
+`tools` are Debian package names for the stock images, or npm or PyPI packages
+when marked `npm:` or `pip:`, whose commands the agent can then run. npm packages
+are installed without their install scripts and PyPI ones only as wheels, so one
+that needs more may not work. Pin a version (`npm:name@1.2.3`,
+`pip:name==1.2.3`) to get the same one each time. Changing the list
 rebuilds the image on the next run.
 
 playpen's own repo is always refused; to work on it, use a second clone.
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
 `PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
+
+With a local provider, Pi's `/model` lists every model the server had when
+`pen` started. For llama.cpp, start `llama-server` without a model to have it
+offer all the downloaded ones.
 
 Chat history is kept per harness and repo in Podman volumes named
 `playpen-history-<harness>-<repo>`.

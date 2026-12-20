@@ -12,7 +12,10 @@
 #                   everything under it; otherwise the path and its sub-paths
 #   base_path       appended to the gateway URL to form the API base URL
 #   api, thinking   wire format and reasoning style, in Pi's naming
-#   default_model   used when no model is given
+#   default_model   used when no model is given. Left out: the model the server
+#                   has loaded, or else the first one it lists
+#   models_url      where `pen` asks, from this Mac, which models there are, so
+#                   that the harness can offer them all (optional)
 #   context_window, input   model details for harness config (optional)
 #   auth_header, auth_format   header the gateway sets with the key (cloud)
 #   append          values the gateway adds to comma-separated request headers
@@ -37,6 +40,7 @@ base_path = "/v1"
 api = "openai-completions"
 thinking = "openai"
 default_model = "qwen3.8:27b"
+models_url = "http://127.0.0.1:11434/v1/models"
 context_window = 64000
 input = ["text", "image"]
 health = "127.0.0.1:11434"
@@ -44,8 +48,8 @@ health_hint = """
 Ollama isn't running on this Mac (nothing answered on 127.0.0.1:11434).
   Start it with `ollama serve` or open the Ollama app, or use a cloud provider such as --openrouter."""
 
-# llama.cpp's llama-server, started with `--port 8080`. It serves the one model
-# it was started with, whatever name is asked for.
+# llama.cpp's llama-server, started with `--port 8080`. Started with a model it
+# serves that one, whatever name is asked for; without, every downloaded one.
 [providers.llamacpp]
 cloud = false
 upstream = "http://host.containers.internal:8080"
@@ -54,7 +58,7 @@ paths = ["/v1/"]
 base_path = "/v1"
 api = "openai-completions"
 thinking = "openai"
-default_model = "ggml-org/Inkling-2-Mini-GGUF:NVFP4"
+models_url = "http://127.0.0.1:8080/v1/models"
 # Keep at or below llama-server's `-c`.
 context_window = 32768
 input = ["text", "image"]

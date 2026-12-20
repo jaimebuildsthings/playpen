@@ -15,23 +15,26 @@ pub(crate) fn model_vars(
     provider_name: &str,
     providers: &Providers,
     model: &str,
+    models: &[String],
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 12] {
+) -> [(&'static str, serde_json::Value); 13] {
     use serde_json::json;
     let provider = &providers.providers[provider_name];
+    let levels: Vec<_> = models.iter().map(|model| providers.thinking_levels(model)).collect();
     [
         ("packages", json!(packages)),
         ("proxy_url", json!(format!("http://{GATEWAY_HOST}:{PROXY_PORT}"))),
         ("gateway_url", json!(format!("http://{GATEWAY_HOST}:{API_PORT}"))),
         ("provider", json!(provider_name)),
         ("model", json!(model)),
+        ("each_model", json!(models)),
         (
             "base_url",
             json!(format!("http://{GATEWAY_HOST}:{API_PORT}{}", provider.base_path)),
         ),
         ("api", json!(provider.api)),
         ("thinking", json!(provider.thinking)),
-        ("thinking_levels", json!(providers.thinking_levels(model))),
+        ("each_thinking_levels", json!(levels)),
         ("context_window", json!(provider.context_window)),
         ("context_tokens", json!(provider.context_window.to_string())),
         ("input", json!(provider.input)),
@@ -48,6 +51,40 @@ pub(crate) fn fill_text(text: &str, vars: &Vars) -> String {
     text
 }
 
+/// Repeat each object of a list that has an `{{each_...}}` placeholder as a
+/// value, once for every model. Those hold one value per model.
+fn repeat_for_models(items: &mut Vec<serde_json::Value>, vars: &Vars) {
+    let lists: Vec<_> = vars
+        .iter()
+        .filter(|(key, _)| key.starts_with("each_"))
+        .filter_map(|(key, values)| Some((format!("{{{{{key}}}}}"), values.as_array()?)))
+        .collect();
+    let list_for = |value: &serde_json::Value| lists.iter().find(|(name, _)| value == name).map(|(_, list)| *list);
+    *items = std::mem::take(items)
+        .into_iter()
+        .flat_map(|item| {
+            let count = item
+                .as_object()
+                .and_then(|object| object.values().find_map(list_for))
+                .map(Vec::len);
+            let Some(count) = count else {
+                return vec![item];
+            };
+            (0..count)
+                .map(|index| {
+                    let mut copy = item.clone();
+                    for value in copy.as_object_mut().into_iter().flat_map(|object| object.values_mut()) {
+                        if let Some(list) = list_for(value) {
+                            *value = list[index].clone();
+                        }
+                    }
+                    copy
+                })
+                .collect()
+        })
+        .collect();
+}
+
 /// Replace placeholders inside a JSON document. A string that is exactly one
 /// placeholder takes the value's own type, so "{{input}}" becomes a list.
 fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
@@ -57,7 +94,10 @@ fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
             Some((_, value)) => *node = value.clone(),
             None => *text = fill_text(text, vars),
         },
-        Value::Array(items) => items.iter_mut().for_each(|item| fill_json(item, vars)),
+        Value::Array(items) => {
+            repeat_for_models(items, vars);
+            items.iter_mut().for_each(|item| fill_json(item, vars));
+        }
         Value::Object(map) => {
             *map = std::mem::take(map)
                 .into_iter()
@@ -120,7 +160,13 @@ mod tests {
 
     fn pi_config(provider: &str, model: &str) -> BTreeMap<String, serde_json::Value> {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &["npm:pi-example".to_string()]);
+        let vars = model_vars(
+            provider,
+            &providers,
+            model,
+            &[model.to_string(), "other/model:q4".to_string()],
+            &["npm:pi-example".to_string()],
+        );
         let harness = load_harness("pi").unwrap();
         harness
             .config
@@ -136,7 +182,7 @@ mod tests {
 
     fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
         let harness = load_harness("claude").unwrap();
         assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
         serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
@@ -167,6 +213,9 @@ mod tests {
         let ollama = &models["ollama"];
         assert_eq!(ollama["baseUrl"], "http://gateway.playpen:8080/v1");
         assert_eq!(ollama["models"][0]["id"], "qwen3.8:27b");
+        assert_eq!(ollama["models"][1]["id"], "other/model:q4");
+        assert_eq!(ollama["models"].as_array().unwrap().len(), 2);
+        assert_eq!(ollama["models"][1]["contextWindow"], 64000);
         assert_eq!(ollama["models"][0]["reasoning"], true);
         assert_eq!(ollama["models"][0]["contextWindow"], 64000);
         let settings = &files["/root/.pi/agent/settings.json"];
@@ -180,7 +229,10 @@ mod tests {
         for provider in ["llamacpp", "ollama"] {
             let levels = |model: &str| {
                 let files = pi_config(provider, model);
-                files["/root/.pi/agent/models.json"]["providers"][provider]["models"][0]["thinkingLevelMap"].clone()
+                let models = &files["/root/.pi/agent/models.json"]["providers"][provider]["models"];
+                // Each model gets its own levels, not those of the first.
+                assert_eq!(models[1]["thinkingLevelMap"], serde_json::json!({}));
+                models[0]["thinkingLevelMap"].clone()
             };
             // Qwen4's chat template refuses "medium", the level Pi starts with.
             assert_eq!(levels("x/Qwen4-35B:q4")["medium"], "low");

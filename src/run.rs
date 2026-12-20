@@ -7,13 +7,13 @@ use crate::error::{fail, Res};
 use crate::gateway::start_gateway;
 use crate::github;
 use crate::harness::{harness_names, load_harness};
-use crate::images::ensure_images;
+use crate::images::{ensure_images, rebuild_images};
 use crate::paths::{data_dir, expand, real};
 use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
     volume_mount,
 };
-use crate::providers::{check_health, read_key, Providers};
+use crate::providers::{check_health, choose_model, list_models, read_key, Providers};
 use crate::repo::{
     check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
     org_pattern_files, pattern_files, print_hidden, print_ignored, print_shown, shown_as_committed,
@@ -252,11 +252,6 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     {
         return Err(fail!("--{provider_name} only works with: {}.", allowed.join(", ")));
     }
-    let model = opts
-        .model
-        .clone()
-        .or_else(|| conf.get(&format!("{provider_name}.model")).cloned())
-        .unwrap_or_else(|| provider.default_model.clone());
     let conn = config::connection(conf);
 
     let cwd = real(&std::env::current_dir().map_err(|e| fail!("Cannot find the current folder: {e}"))?);
@@ -363,6 +358,23 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 
     let packages = config::packages(conf, &harness_name)?;
     let tools = config::tools(conf)?;
+    let asked = opts
+        .model
+        .clone()
+        .or_else(|| conf.get(&format!("{provider_name}.model")).cloned());
+    let (model, models) = if opts.shell {
+        // No harness to choose a model for, so the server need not be up.
+        let model = asked
+            .or_else(|| provider.default_model.clone())
+            .unwrap_or_else(|| "any".to_string());
+        (model.clone(), vec![model])
+    } else {
+        let listed = list_models(provider);
+        if listed.is_empty() && asked.is_none() && provider.default_model.is_none() {
+            check_health(provider)?;
+        }
+        choose_model(&provider_name, provider, asked, listed)?
+    };
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
     if on_volume {
         eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
@@ -422,7 +434,10 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if !opts.shell {
         check_health(provider)?;
     }
-    let images = ensure_images(&conn, &harness_name, opts.rebuild, &packages, &tools)?;
+    if opts.rebuild {
+        rebuild_images(&conn, &[(harness_name.clone(), packages.clone())], &tools)?;
+    }
+    let images = ensure_images(&conn, &harness_name, &packages, &tools)?;
     let key = if provider.cloud {
         Some(read_key(&provider_name, conf)?)
     } else {
@@ -451,7 +466,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
 
     // Harness config: written by the tool, mounted read-only.
-    let vars = model_vars(&provider_name, providers, &model, &packages);
+    let vars = model_vars(&provider_name, providers, &model, &models, &packages);
     let command: Vec<String> = if opts.shell {
         vec!["bash".to_string()]
     } else {

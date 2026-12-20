@@ -1263,11 +1263,16 @@ echo done
 #[test]
 fn configured_tools_are_built_into_the_image() {
     let sandbox = Sandbox::new();
-    let config = format!("root = {}\ntools = sl\n", sandbox.base.display());
+    let config = format!(
+        "root = {}\ntools = sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0\n",
+        sandbox.base.display()
+    );
     fs::write(sandbox.config.join("config"), config).unwrap();
     let script = r#"
 dpkg -s sl >/dev/null 2>&1 || echo "MISSING tool"
-grep -q "these packages are installed: sl" /root/.pi/agent/AGENTS.md || echo "MISSING briefing"
+[ "$(semver 1.2.3)" = 1.2.3 ] || echo "MISSING npm tool"
+black --version >/dev/null || echo "MISSING pip tool"
+grep -q "these packages are installed: sl, npm:semver@7.7.2, pip:black" /root/.pi/agent/AGENTS.md || echo "MISSING briefing"
 echo done
 "#;
     let out = sandbox.pen(&[], script);
@@ -1276,7 +1281,10 @@ echo done
         stdout.contains("done") && !stdout.contains("MISSING"),
         "{stdout}\n{stderr}"
     );
-    assert!(stderr.contains("playpen: tools: sl"), "{stderr}");
+    assert!(
+        stderr.contains("playpen: tools: sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
+        "{stderr}"
+    );
 }
 
 #[test]

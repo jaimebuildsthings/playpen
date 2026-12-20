@@ -12,9 +12,9 @@
       },
       "models": [
         {
-          "id": "{{model}}",
+          "id": "{{each_model}}",
           "reasoning": true,
-          "thinkingLevelMap": "{{thinking_levels}}",
+          "thinkingLevelMap": "{{each_thinking_levels}}",
           "contextWindow": "{{context_window}}",
           "input": "{{input}}"
         }
