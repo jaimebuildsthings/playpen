@@ -502,7 +502,14 @@ echo "plain-http $(curl -s -m 8 -o /dev/null -w '%{http_code}' http://example.co
 curl -s -m 5 --noproxy '*' https://api.github.com >/dev/null && echo "REACHED direct github" || echo "blocked direct"
 tcp 1.1.1.1 443
 tcp host.containers.internal 11434
-echo "github-tunnel $(curl -s -m 15 -o /dev/null -w '%{http_connect}' https://api.github.com/zen)"
+# Whether the gateway lets a host through, not whether the host then answers.
+ask_gateway() { bash -c 'exec 3<>/dev/tcp/gateway.playpen/3128
+printf "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" "$1" "$1" >&3
+read -r -t 40 status <&3
+case $status in *" 403 "*) timeout 5 cat <&3 | grep -q "is not allowed" && echo "refused $1" && exit;; esac
+echo "allowed $1"' _ "$1"; }
+ask_gateway example.com
+ask_gateway api.github.com
 "#;
     let out = sandbox
         .command(&["--github"], &script)
@@ -523,11 +530,10 @@ echo "github-tunnel $(curl -s -m 15 -o /dev/null -w '%{http_connect}' https://ap
         stdout.contains("commit ok") && stdout.contains("branch config ok"),
         "{stdout}\n{stderr}"
     );
-    if online() {
-        // The gateway's own answer, given once it has connected. GitHub's may
-        // be a 403: it limits how often an address can ask.
-        assert!(stdout.contains("github-tunnel 200"), "{stdout}");
-    }
+    assert!(
+        stdout.contains("refused example.com") && stdout.contains("allowed api.github.com"),
+        "{stdout}"
+    );
     // On the Mac: the commit is there, and nothing git would run was touched.
     assert_eq!(
         git(&["log", "-1", "--format=%s|%an"]).trim(),
