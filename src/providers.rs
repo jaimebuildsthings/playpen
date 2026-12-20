@@ -4,7 +4,7 @@ use crate::config::Conf;
 use crate::error::{fail, Fail, Res};
 use crate::paths::config_file;
 use crate::SELF_ROOT;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -17,6 +17,53 @@ use std::time::Duration;
 pub(crate) struct Providers {
     pub(crate) default: String,
     pub(crate) providers: BTreeMap<String, Provider>,
+    #[serde(default)]
+    pub(crate) models: Vec<ModelRule>,
+}
+
+/// What is special about the models whose name contains `match`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModelRule {
+    #[serde(rename = "match")]
+    pub(crate) pattern: String,
+    /// The only thinking levels these models take.
+    pub(crate) thinking_levels: Vec<ThinkingLevel>,
+}
+
+/// From least to most thinking, in Pi's naming.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ThinkingLevel {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl Providers {
+    /// The level to send for each one the user can pick: itself, or else the
+    /// next one down that the model takes, or none. Empty when no rule
+    /// matches the model.
+    pub(crate) fn thinking_levels(&self, model: &str) -> BTreeMap<ThinkingLevel, Option<ThinkingLevel>> {
+        use ThinkingLevel::*;
+        let model = model.to_lowercase();
+        let Some(rule) = self
+            .models
+            .iter()
+            .find(|rule| model.contains(&rule.pattern.to_lowercase()))
+        else {
+            return BTreeMap::new();
+        };
+        [Minimal, Low, Medium, High, Xhigh]
+            .into_iter()
+            .map(|picked| {
+                let taken = rule.thinking_levels.iter().copied();
+                (picked, taken.filter(|level| *level <= picked).max())
+            })
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -119,5 +166,15 @@ mod tests {
         assert_eq!(providers.providers["ollama"].default_model, "qwen3.8:27b");
         assert!(providers.providers["ollama"].auth_header.is_none());
         assert!(providers.providers["openrouter"].cloud);
+    }
+
+    #[test]
+    fn a_thinking_level_the_model_refuses_is_sent_as_the_next_one_down() {
+        let providers = load_providers().unwrap();
+        assert_eq!(
+            serde_json::json!(providers.thinking_levels("x/Qwen4-35B-GGUF:Q2_K_XL")),
+            serde_json::json!({"minimal": null, "low": "low", "medium": "low", "high": "high", "xhigh": "xhigh"})
+        );
+        assert!(providers.thinking_levels("x/Inkling-2-Mini-GGUF").is_empty());
     }
 }

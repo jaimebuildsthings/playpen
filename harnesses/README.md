@@ -51,6 +51,8 @@ files are filled in as plain text.
 {{gateway_url}}     the gateway itself, without the provider's base path
 {{api}}             the provider's `api`
 {{thinking}}        the provider's `thinking`
+{{thinking_levels}} the level to send for each one the user can pick, from the
+                    model's `[[models]]` rule; empty without one
 {{context_window}}  a number
 {{context_tokens}}  the same, as text
 {{input}}           a list, such as ["text", "image"]
