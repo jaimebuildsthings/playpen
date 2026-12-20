@@ -23,6 +23,7 @@ mod secrets;
 mod signals;
 mod tasks;
 mod template;
+mod ui;
 
 use args::Cli;
 use error::{Fail, Res};
@@ -51,7 +52,10 @@ fn dispatch(argv: &[String]) -> Res<i32> {
         .map(|conf| config::usable_groups(&conf, &providers))
         .unwrap_or_default();
     let cli = match args::parse(argv, &harness::harness_names(), &names, &providers.default, &groups) {
-        Ok(cli) => cli,
+        Ok((cli, verbose)) => {
+            ui::set_verbose(verbose);
+            cli
+        }
         // Help, or a mistake on the command line: clap words both.
         Err(error) => {
             let _ = error.print();

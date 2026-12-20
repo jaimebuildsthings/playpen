@@ -646,7 +646,7 @@ cd /workspace/api && git commit -q --allow-empty -m no 2>/dev/null && echo "REAC
     let (stdout, stderr) = assert_all_blocked(&out);
     assert!(stdout.contains("folders: api notes web"), "{stdout}");
     assert!(
-        stderr.contains("playpen: repos: api, web") && stderr.contains("api/.env"),
+        stderr.contains("(repos: api, web)") && stderr.contains("api/.env"),
         "{stderr}"
     );
 
@@ -729,7 +729,7 @@ pen-task --close sleeper; echo "close-again exit=$?"
 "#;
     sandbox.make(".env", None);
     let out = sandbox
-        .command(&[], script)
+        .command(&["-v"], script) // `-v`: the tasks line shows only with it
         .env("PATH", &path)
         .env("REX_BLOCK", "block:test")
         .output()
@@ -740,7 +740,10 @@ pen-task --close sleeper; echo "close-again exit=$?"
         fs::read_to_string(&calls).unwrap_or_default(),
         fs::read_to_string(&log).unwrap_or_default()
     );
-    assert!(stderr.contains("playpen: tasks:"), "{seen}");
+    assert!(
+        stderr.contains("Tasks:        the agent can open more agents"),
+        "{seen}"
+    );
     assert!(stdout.contains("task-done"), "{seen}");
     for set in ["CapPrm", "CapEff", "CapBnd"] {
         assert!(stdout.contains(&format!("{set}:\t0000000000000000")), "{seen}");
@@ -872,9 +875,20 @@ ls | grep -q late.pem && echo "REACHED listed later" || echo "blocked listed lat
         assert!(stdout.contains(line), "{line}: {stdout}\n{stderr}");
     }
     assert!(!stdout.contains(MARK), "{stdout}");
+    assert!(stderr.contains("3 committed, unchanged"), "{stderr}");
+    // `pen hidden` names them; the launch summary only counts them. By now
+    // late.pem has changed, so the count there is not checked.
+    let hidden = Command::new(PEN)
+        .arg("hidden")
+        .current_dir(&sandbox.repo)
+        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
+        .env("PLAYPEN_DATA_DIR", &sandbox.data)
+        .output()
+        .unwrap();
+    let listing = text(&hidden.stderr);
     assert!(
-        stderr.contains("committed and unchanged (3)") && stderr.contains("  deploy/secrets/app.enc.yaml"),
-        "{stderr}"
+        listing.contains("committed and unchanged (") && listing.contains("  deploy/secrets/app.enc.yaml"),
+        "{listing}"
     );
     for rel in secrets {
         assert_eq!(fs::read_to_string(repo.join(rel)).unwrap(), format!("{MARK} {rel}"));
@@ -933,7 +947,7 @@ rm -r node_modules web/node_modules && [ ! -e node_modules ] || echo "BROKEN cle
 echo done
 "#;
     for script in [first, second] {
-        let out = sandbox.pen(&[], script);
+        let out = sandbox.pen(&["-v"], script); // `-v`: the node_modules line shows only with it
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         assert!(stdout.contains("done"), "{stdout}\n{stderr}");
         assert!(
@@ -1045,7 +1059,15 @@ echo done
     );
     assert!(stdout.contains("example VISIBLE-EXAMPLE"), "{stdout}");
     assert!(stdout.contains("readme VISIBLE-README"), "{stdout}");
-    // The launch message lists what was hidden.
+    // `pen hidden` lists what was hidden; the launch summary names only a few.
+    let hidden = Command::new(PEN)
+        .arg("hidden")
+        .current_dir(repo.join("sub/deep"))
+        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
+        .env("PLAYPEN_DATA_DIR", &sandbox.data)
+        .output()
+        .unwrap();
+    let listing = text(&hidden.stderr);
     for shown in [
         ".env",
         "sub/secrets/",
@@ -1057,11 +1079,11 @@ echo done
         "ignored/.env",
         "UPPER/KEY.PEM",
     ] {
-        let listed = stderr.lines().any(|line| {
+        let listed = listing.lines().any(|line| {
             line.strip_prefix("  ")
                 .is_some_and(|l| l == shown || l.starts_with(&format!("{shown} ")))
         });
-        assert!(listed, "{shown} was not listed as hidden:\n{stderr}");
+        assert!(listed, "{shown} was not listed as hidden:\n{listing}");
     }
     // The real files are untouched on the Mac.
     for (rel, content) in real.iter().zip(before) {
@@ -1242,8 +1264,8 @@ echo done
         "{stdout}\n{stderr}"
     );
     assert!(
-        stderr.contains("playpen: tools: sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
+        stderr.contains("Tools:        sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
         "{stderr}"
     );
-    assert!(stderr.contains("playpen: packages: npm:pi-subagents"), "{stderr}");
+    assert!(stderr.contains("Packages:     npm:pi-subagents"), "{stderr}");
 }
