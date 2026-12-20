@@ -3,8 +3,11 @@
 
 /// The facts of a run that the agent should know.
 pub(crate) struct Facts<'a> {
-    /// The repo's folder name; none on a scratch run.
+    /// The repo's folder name (or the folder holding the repos); none on a
+    /// scratch run.
     pub(crate) repo: Option<&'a str>,
+    /// On an --org run: the repos, each a folder in `folder`.
+    pub(crate) repos: &'a [String],
     /// Where the repo or scratch space is in the container.
     pub(crate) folder: &'a str,
     pub(crate) internet: bool,
@@ -23,6 +26,14 @@ pub(crate) fn text(facts: &Facts) -> String {
          you, say so and carry on with what can be done.\n\n",
     );
     out += &match facts.repo {
+        Some(name) if !facts.repos.is_empty() => format!(
+            "- **Files:** `{at}` is the user's folder `{name}`, live, holding these git\n  \
+             repos, each in a folder of its own: {}. Run git and `gh` inside a repo's\n  \
+             folder. New repos cannot be made here: `git init` and `git clone` fail.\n  \
+             Everything outside `{at}` is thrown away when the session ends.\n",
+            facts.repos.join(", "),
+            at = facts.folder
+        ),
         Some(repo) => format!(
             "- **Files:** `{folder}` is the user's repo `{repo}`, live. Everything else here\n  \
              is thrown away when the session ends, so keep work in `{folder}`.\n",
@@ -51,8 +62,8 @@ pub(crate) fn text(facts: &Facts) -> String {
     };
     out += &match (facts.github, facts.repo) {
         (Some(remote), _) => format!(
-            "- **Git and GitHub:** you can commit, and push to `origin` ({remote}). `gh` works on\n  \
-             that repo only. Commits are unsigned. `.git/hooks` and `.git/config` cannot be\n  \
+            "- **Git and GitHub:** you can commit, and push to `origin` ({remote}). `gh` works\n  \
+             there only. Commits are unsigned. `.git/hooks` and `.git/config` cannot be\n  \
              changed, except to add branches and GitHub remotes. Never leave a rebase\n  \
              unfinished. Other GitHub hosts (logs, release downloads) are out of reach.\n"
         ),
@@ -109,6 +120,7 @@ mod tests {
     fn the_text_matches_the_run() {
         let plain = text(&Facts {
             repo: Some("site"),
+            repos: &[],
             folder: "/workspace/site",
             internet: false,
             github: None,
@@ -123,6 +135,7 @@ mod tests {
         assert!(!plain.contains("pen-task") && !plain.contains("gh"));
         let full = text(&Facts {
             repo: Some("site"),
+            repos: &[],
             folder: "/workspace/site",
             internet: false,
             github: Some("me/site"),
@@ -134,6 +147,7 @@ mod tests {
         assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
         let scratch = text(&Facts {
             repo: None,
+            repos: &[],
             folder: "/workspace",
             internet: true,
             github: None,
@@ -141,5 +155,20 @@ mod tests {
             tools: &[],
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
+        let repos = ["api".to_string(), "web".to_string()];
+        let org = text(&Facts {
+            repo: Some("acme"),
+            repos: &repos,
+            folder: "/workspace/acme",
+            internet: false,
+            github: Some("2 repos of acme"),
+            tasks: false,
+            tools: &[],
+        });
+        assert!(
+            org.contains("`/workspace/acme` is the user's folder `acme`")
+                && org.contains("api, web")
+                && org.contains("(2 repos of acme)")
+        );
     }
 }

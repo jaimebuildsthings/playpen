@@ -163,11 +163,10 @@ impl Fence {
         }
         let to = self.place(new_parent, new_name, Errno::EACCES)?;
         let plain_file = is_kind(&stat, libc::S_IFREG);
-        if self.policy.git_work()
-            && flags.is_empty()
+        if flags.is_empty()
             && plain_file
-            && from.folder_rel == ".git"
-            && to.rel == ".git/config"
+            && self.policy.own_git(&from.folder_rel) == Some(".git")
+            && to.rel == format!("{}/config", from.folder_rel)
         {
             // How git saves its config: a finished file renamed onto it.
             self.replace_git_config(&from, &to)?;
@@ -178,7 +177,10 @@ impl Fence {
         if in_git(&to.rel) && !plain_file {
             // A folder or link moved into place could bring a config or hooks
             // with it. git itself only moves folders of refs and their logs.
-            let refs = [".git/refs/", ".git/logs/"].iter().any(|safe| to.rel.starts_with(safe));
+            let refs = self
+                .policy
+                .own_git(&to.rel)
+                .is_some_and(|inner| inner.starts_with(".git/refs/") || inner.starts_with(".git/logs/"));
             if !(is_dir && refs && in_git(&from.rel)) {
                 return Err(Errno::EPERM);
             }

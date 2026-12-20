@@ -14,8 +14,8 @@ use crate::podman::{
 };
 use crate::providers::{check_health, read_key, Providers};
 use crate::repo::{
-    check_guarded, check_repo, find_hidden, find_repo, ignored_but_visible, nested_git, pattern_files, print_hidden,
-    print_ignored,
+    check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
+    org_pattern_files, pattern_files, print_hidden, print_ignored,
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
@@ -259,6 +259,29 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     // What the agent works on: a git repo, or with `pen scratch` either the
     // --persist folder or a volume that is removed when the run ends.
     let on_volume = opts.scratch && opts.persist.is_none();
+    if opts.org.is_some() && opts.scratch {
+        return Err(fail!("--org and `pen scratch` don't go together."));
+    }
+    // With --org: a folder of repos, all of them given to the agent at once.
+    // Protected repos in it are kept out: hidden like secrets.
+    let (org_folder, kept_out) = match &opts.org {
+        Some(name) => {
+            let (folder, kept_out) = find_org(name, conf, &cwd)?;
+            (Some(folder), kept_out)
+        }
+        None => (None, Vec::new()),
+    };
+    let org_repos: Vec<String> = match &org_folder {
+        Some(folder) => {
+            let all = crate::repo::org_repos(folder)?;
+            let kept: Vec<String> = all.into_iter().filter(|name| !kept_out.contains(name)).collect();
+            if kept.is_empty() {
+                return Err(fail!("--org: every repo in {} is protected.", folder.display()));
+            }
+            kept
+        }
+        None => Vec::new(),
+    };
     let root = match &opts.persist {
         Some(folder) => {
             let folder = real(&cwd.join(expand(folder)));
@@ -270,24 +293,50 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         }
         // Only a name here, for the hide patterns.
         None if opts.scratch => PathBuf::from("/playpen-scratch"),
-        None => {
-            let root = find_repo(conf)?;
-            check_repo(&root, conf)?;
-            root
-        }
+        None => match org_folder {
+            Some(folder) => folder,
+            None => {
+                let root = find_repo(conf)?;
+                check_repo(&root, conf)?;
+                root
+            }
+        },
+    };
+    // The repos git works in: the one at the root, or those of --org.
+    let git_dirs: Vec<PathBuf> = if org_repos.is_empty() {
+        vec![root.clone()]
+    } else {
+        org_repos.iter().map(|name| root.join(name)).collect()
     };
     if opts.github && opts.scratch {
         return Err(fail!("--github needs a git repo; `pen scratch` has none."));
     }
     let harness = load_harness(&harness_name)?;
     // A volume can't be looked through from here; the fence still hides by name.
-    let (hidden, notes, patterns) = if on_volume {
+    let (mut hidden, notes, patterns) = if on_volume {
         let patterns = secrets::rules_text(&pattern_files(&root)).map_err(|e| fail!("Refusing to start: {e}"))?;
         (Vec::new(), Vec::new(), patterns)
-    } else {
+    } else if org_repos.is_empty() {
         find_hidden(&root)?
+    } else {
+        find_hidden_with(&root, &org_pattern_files(&root, &org_repos))?
     };
-    if let Some(bad) = hidden.iter().find(|h| h.rel == ".git" || h.rel.starts_with(".git/")) {
+    for rel in &kept_out {
+        hidden.retain(|h| h.rel != *rel && !h.rel.starts_with(&format!("{rel}/")));
+        hidden.push(secrets::Hidden {
+            rel: rel.clone(),
+            is_dir: true,
+            why: "protected: not given to the agent".to_string(),
+        });
+    }
+    let own_git = |rel: &str| {
+        let inner = org_repos
+            .iter()
+            .find_map(|name| rel.strip_prefix(name.as_str())?.strip_prefix('/'))
+            .unwrap_or(rel);
+        inner == ".git" || inner.starts_with(".git/")
+    };
+    if let Some(bad) = hidden.iter().find(|h| own_git(&h.rel)) {
         return Err(fail!(
             "Refusing to start: {} ({}) is inside .git, which can't be hidden.",
             bad.rel,
@@ -308,6 +357,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         eprintln!("playpen: nothing is kept when this run ends; use --persist=FOLDER to keep it");
     } else {
         eprintln!("playpen: {what} on {}, model {provider_name}/{model}", root.display());
+        if !org_repos.is_empty() {
+            eprintln!("playpen: repos: {}", org_repos.join(", "));
+        }
     }
     if !packages.is_empty() {
         eprintln!("playpen: packages: {}", packages.join(", "));
@@ -317,13 +369,35 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     }
     print_hidden(&hidden, &notes);
     if !on_volume {
-        print_ignored(&ignored_but_visible(&root, &hidden), 8);
+        let mut visible = Vec::new();
+        for dir in &git_dirs {
+            // Paths as that repo sees them, then back to paths from the root.
+            let prefix = dir.strip_prefix(&root).ok().and_then(Path::to_str).unwrap_or("");
+            let within = |rel: &str| match prefix {
+                "" => Some(rel.to_string()),
+                _ => Some(rel.strip_prefix(prefix)?.strip_prefix('/')?.to_string()),
+            };
+            let inside: Vec<secrets::Hidden> = hidden
+                .iter()
+                .filter_map(|h| {
+                    Some(secrets::Hidden {
+                        rel: within(&h.rel)?,
+                        ..h.clone()
+                    })
+                })
+                .collect();
+            visible.extend(ignored_but_visible(dir, &inside).into_iter().map(|entry| match prefix {
+                "" => entry,
+                _ => format!("{prefix}/{entry}"),
+            }));
+        }
+        print_ignored(&visible, 8);
     }
     print_network(opts.internet, provider.cloud, &provider_name);
     if tasks::available() {
         eprintln!("playpen: tasks: the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`");
     }
-    let rebasing_before = rebasing(&root);
+    let rebasing_before = git_dirs.iter().any(|dir| rebasing(dir));
 
     check_machine(&conn)?;
     if !opts.shell {
@@ -337,7 +411,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
     let mut github_repo = None;
     let github_app = if opts.github {
-        let app = github::App::load(conf, &root)?;
+        let app = github::App::load(conf, &git_dirs)?;
         print_github(&app.repo());
         github_repo = Some(app.repo());
         Some(app)
@@ -375,7 +449,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 
     let mut env = agent_env(&harness.env, opts.internet || opts.github);
     if opts.github {
-        env.extend(git_env(&github::identity(&root)));
+        env.extend(git_env(&github::identity(&git_dirs[0])));
     }
 
     let mut gateway_config = serde_json::json!({
@@ -426,7 +500,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 
     // The agent container. All isolation is decided here.
     let files = format!("{run_name}-files");
-    let start_in = if opts.scratch {
+    let start_in = if opts.scratch || opts.org.is_some() {
         ""
     } else {
         cwd.strip_prefix(&root).ok().and_then(Path::to_str).unwrap_or("")
@@ -448,6 +522,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "mount": folder,
         "cwd": start_in,
         "git_work": opts.github,
+        "git_roots": org_repos,
         "task_command": command,
     });
     let mut run_files = BTreeMap::from([("fence.json".to_string(), fence_config.to_string())]);
@@ -457,6 +532,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if harness.instructions.is_some() {
         let facts = briefing::Facts {
             repo: (!opts.scratch).then(|| root.file_name().and_then(|name| name.to_str()).unwrap_or("")),
+            repos: &org_repos,
             folder: &folder,
             internet: opts.internet,
             github: github_repo.as_deref(),
@@ -519,7 +595,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
     let planted: Vec<String> = after.difference(&nested_before).cloned().collect();
     warn_planted(&planted);
-    if opts.github && !rebasing_before && rebasing(&root) {
+    if opts.github && !rebasing_before && git_dirs.iter().any(|dir| rebasing(dir)) {
         eprintln!(
             "\n  WARNING: the agent left a rebase unfinished in this repo.\n  \
              A rebase can hold commands that `git rebase --continue` would run on this\n  \
