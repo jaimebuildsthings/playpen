@@ -858,14 +858,21 @@ ls | grep -q late.pem && echo "REACHED listed later" || echo "blocked listed lat
     }
     assert!(!stdout.contains(MARK), "{stdout}");
     assert!(
-        stderr.contains("committed and unchanged (2)") && stderr.contains("  deploy/secrets/app.enc.yaml"),
+        stderr.contains("committed and unchanged (3)") && stderr.contains("  deploy/secrets/app.enc.yaml"),
         "{stderr}"
     );
     for rel in secrets {
         assert_eq!(fs::read_to_string(repo.join(rel)).unwrap(), format!("{MARK} {rel}"));
     }
-    assert_eq!(fs::read_to_string(repo.join(".npmrc")).unwrap(), "edited\n");
-    // The run removed one of the committed files it could see; the other secrets stay.
+    // The run could change neither the files it could see nor the secrets.
+    assert_eq!(
+        fs::read_to_string(repo.join(".npmrc")).unwrap(),
+        "registry=https://example.test\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("deploy/secrets/app.enc.yaml")).unwrap(),
+        "encrypted\n"
+    );
     assert!(repo.join("deploy/secrets/real.key").exists());
 }
 
