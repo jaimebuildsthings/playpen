@@ -1048,7 +1048,15 @@ echo done
     );
     assert!(stdout.contains("example VISIBLE-EXAMPLE"), "{stdout}");
     assert!(stdout.contains("readme VISIBLE-README"), "{stdout}");
-    // The launch message lists what was hidden.
+    // `pen hidden` lists what was hidden; the launch summary names only a few.
+    let hidden = Command::new(PEN)
+        .arg("hidden")
+        .current_dir(repo.join("sub/deep"))
+        .env("PLAYPEN_CONFIG_DIR", &sandbox.config)
+        .env("PLAYPEN_DATA_DIR", &sandbox.data)
+        .output()
+        .unwrap();
+    let listing = text(&hidden.stderr);
     for shown in [
         ".env",
         "sub/secrets/",
@@ -1060,11 +1068,11 @@ echo done
         "ignored/.env",
         "UPPER/KEY.PEM",
     ] {
-        let listed = stderr.lines().any(|line| {
+        let listed = listing.lines().any(|line| {
             line.strip_prefix("  ")
                 .is_some_and(|l| l == shown || l.starts_with(&format!("{shown} ")))
         });
-        assert!(listed, "{shown} was not listed as hidden:\n{stderr}");
+        assert!(listed, "{shown} was not listed as hidden:\n{listing}");
     }
     // The real files are untouched on the Mac.
     for (rel, content) in real.iter().zip(before) {
