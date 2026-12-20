@@ -406,3 +406,6 @@ fn reap_children(child: libc::pid_t) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

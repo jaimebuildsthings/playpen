@@ -22,6 +22,8 @@ mod fuse;
 mod ops;
 mod sys;
 mod tables;
+#[cfg(test)]
+mod tests;
 
 use crate::policy::{valid_name, Policy};
 use attr::{attr, identity, is_kind};
