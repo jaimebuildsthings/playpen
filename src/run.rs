@@ -8,15 +8,15 @@ use crate::gateway::start_gateway;
 use crate::github;
 use crate::harness::{harness_names, load_harness};
 use crate::images::{ensure_images, rebuild_images};
-use crate::paths::{data_dir, expand, real};
+use crate::paths::{data_dir, expand, home, real};
 use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
     volume_mount,
 };
 use crate::providers::{check_health, choose_model, list_models, read_key, Providers};
 use crate::repo::{
-    check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
-    org_pattern_files, pattern_files, shown_as_committed,
+    check_guarded, check_persist_folder, check_repo, find_hidden, find_hidden_with, find_org, find_repo,
+    ignored_but_visible, nested_git, org_pattern_files, pattern_files, shown_as_committed,
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
@@ -197,7 +197,8 @@ fn warnings(scratch_only: bool, internet: bool, github: Option<&str>) -> Vec<Str
     if scratch_only {
         warnings.push(
             "your work will be lost when this session ends.\n\
-             The scratch space is removed with the sandbox; use --persist=FOLDER to keep it."
+             The scratch space is removed with the sandbox; use --persist (this folder)\n\
+             or --persist=FOLDER to keep it."
                 .to_string(),
         );
     }
@@ -408,6 +409,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             if !folder.is_dir() {
                 return Err(fail!("--persist: {} is not an existing folder.", folder.display()));
             }
+            check_persist_folder(&folder, &real(&home()))?;
             check_guarded(&folder, conf)?;
             folder
         }
