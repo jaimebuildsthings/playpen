@@ -46,7 +46,12 @@ fn dispatch(argv: &[String]) -> Res<i32> {
     let providers = providers::load_providers()?;
     // Every provider gets a `--<name> [MODEL]` flag.
     let names: Vec<String> = providers.providers.keys().cloned().collect();
-    let cli = match args::parse(argv, &harness::harness_names(), &names, &providers.default) {
+    // Every tool group gets a `--<group>` flag. A config file that can't be
+    // read gives none here; using it fails below, with the reason.
+    let groups = config::load_config()
+        .map(|conf| config::usable_groups(&conf, &providers))
+        .unwrap_or_default();
+    let cli = match args::parse(argv, &harness::harness_names(), &names, &providers.default, &groups) {
         Ok((cli, verbose)) => {
             ui::set_verbose(verbose);
             cli
@@ -65,7 +70,7 @@ fn dispatch(argv: &[String]) -> Res<i32> {
     };
     match cli {
         Cli::Run(opts) => run::run(&opts, &conf()?, &providers),
-        Cli::Build(names) => commands::cmd_build(&names, &conf()?),
+        Cli::Build { harnesses, groups } => commands::cmd_build(&harnesses, &groups, &conf()?),
         Cli::Hide { global, patterns } => commands::cmd_hide(global, &patterns, &conf()?),
         Cli::Hidden => commands::cmd_hidden(&conf()?),
         Cli::Attach { conn, run, id } => tasks::attach(&conn, &run, &id),

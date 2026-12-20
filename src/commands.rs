@@ -14,8 +14,8 @@ use crate::secrets;
 use std::fs;
 use std::io::Write;
 
-/// `pen build [HARNESS]...`: rebuild the images.
-pub(crate) fn cmd_build(args: &[String], conf: &Conf) -> Res<i32> {
+/// `pen build [--<group>]... [HARNESS]...`: rebuild the images.
+pub(crate) fn cmd_build(args: &[String], groups: &[String], conf: &Conf) -> Res<i32> {
     let conn = config::connection(conf);
     check_machine(&conn)?;
     let default = [config::default_harness(conf)];
@@ -23,7 +23,7 @@ pub(crate) fn cmd_build(args: &[String], conf: &Conf) -> Res<i32> {
         .iter()
         .map(|name| Ok((name.clone(), config::packages(conf, name)?)))
         .collect::<Res<Vec<_>>>()?;
-    rebuild_images(&conn, &harnesses, &config::tools(conf)?)?;
+    rebuild_images(&conn, &harnesses, &config::run_tools(conf, groups)?)?;
     eprintln!("playpen: images rebuilt");
     Ok(0)
 }

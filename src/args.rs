@@ -1,5 +1,5 @@
-//! The command line. Harness and provider names come from files, so
-//! the commands are built at run time.
+//! The command line. Harness, provider and tool group names come from
+//! files, so the commands are built at run time.
 
 use crate::paths::config_file;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
@@ -23,12 +23,17 @@ pub(crate) struct Opts {
     /// With `scratch`: the folder to work in, so the work is kept.
     pub(crate) persist: Option<String>,
     pub(crate) passthrough: Vec<String>,
+    /// The tool groups (`tools.<group>`) to add to the image for this run.
+    pub(crate) groups: Vec<String>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Cli {
     Run(Opts),
-    Build(Vec<String>),
+    Build {
+        harnesses: Vec<String>,
+        groups: Vec<String>,
+    },
     Hide {
         global: bool,
         patterns: Vec<String>,
@@ -47,8 +52,27 @@ pub(crate) enum Cli {
     },
 }
 
+/// A `--<group>` flag for each tool group.
+fn group_args(groups: &[String]) -> impl Iterator<Item = Arg> + '_ {
+    groups.iter().map(|name| {
+        Arg::new(format!("tools.{name}"))
+            .long(name)
+            .action(ArgAction::SetTrue)
+            .help(format!("Add the `tools.{name}` tools to the image"))
+    })
+}
+
+/// The tool groups whose flags were given, in the order of `groups`.
+fn chosen_groups(matches: &ArgMatches, groups: &[String]) -> Vec<String> {
+    groups
+        .iter()
+        .filter(|name| matches.get_flag(&format!("tools.{name}")))
+        .cloned()
+        .collect()
+}
+
 /// The arguments `pen` and `pen scratch` share.
-fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg> {
+fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Vec<Arg> {
     let flag = |name: &'static str, help: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(help);
     let flags = providers.iter().map(|name| {
         Arg::new(name)
@@ -88,11 +112,12 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str) -> Vec<Arg>
             org,
             passthrough,
         ])
+        .chain(group_args(groups))
         .collect()
 }
 
-fn command(harnesses: &[String], providers: &[String], local: &str) -> Command {
-    let run = run_args(harnesses, providers, local);
+fn command(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Command {
+    let run = run_args(harnesses, providers, local, groups);
     let persist = Arg::new("persist")
         .long("persist")
         .value_name("FOLDER")
@@ -138,7 +163,8 @@ fn command(harnesses: &[String], providers: &[String], local: &str) -> Command {
         .subcommand(
             Command::new("build")
                 .about("Rebuild the images (updates the harness)")
-                .arg(built),
+                .arg(built)
+                .args(group_args(groups)),
         )
         .subcommand(
             Command::new("hide")
@@ -167,7 +193,22 @@ fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) -> Opts {
+/// The names `pen`'s own flags and subcommands use, which a tool group
+/// can't have as well.
+pub(crate) fn builtin_names() -> Vec<String> {
+    let mut command = command(&[], &[], "", &[]);
+    command.build();
+    let flags = command.get_arguments().filter_map(Arg::get_long).map(str::to_string);
+    let scratch = command
+        .find_subcommand("scratch")
+        .into_iter()
+        .flat_map(|sub| sub.get_arguments().filter_map(Arg::get_long))
+        .map(str::to_string);
+    let subcommands = command.get_subcommands().map(|sub| sub.get_name().to_string());
+    flags.chain(scratch).chain(subcommands).collect()
+}
+
+fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], groups: &[String]) -> Opts {
     let provider = providers
         .iter()
         .find(|name| matches.value_source(name.as_str()).is_some());
@@ -181,6 +222,7 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) ->
         rebuild: matches.get_flag("rebuild"),
         shell: matches.get_flag("shell"),
         passthrough: strings(matches, "harness_args"),
+        groups: chosen_groups(matches, groups),
         ..Opts::default()
     };
     // `--openrouter pi`: the harness was read as the model.
@@ -192,19 +234,23 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String]) ->
 
 /// Parse the command line (without the program name). `harnesses` and
 /// `providers` are the known harness and provider names, `local` the
-/// default provider. Also says whether `-v` was given. A request for help
-/// comes back as an error to print.
+/// default provider, `groups` the tool groups, none of which may share a
+/// name with a flag. Also says whether `-v` was given. A request for help comes back as an error to print.
 pub(crate) fn parse(
     argv: &[String],
     harnesses: &[String],
     providers: &[String],
     local: &str,
+    groups: &[String],
 ) -> Result<(Cli, bool), clap::Error> {
     let line = std::iter::once("pen").chain(argv.iter().map(String::as_str));
-    let matches = command(harnesses, providers, local).try_get_matches_from(line)?;
+    let matches = command(harnesses, providers, local, groups).try_get_matches_from(line)?;
     let verbose = matches.get_flag("verbose");
     let cli = match matches.subcommand() {
-        Some(("build", sub)) => Cli::Build(strings(sub, "harness")),
+        Some(("build", sub)) => Cli::Build {
+            harnesses: strings(sub, "harness"),
+            groups: chosen_groups(sub, groups),
+        },
         Some(("hide", sub)) => Cli::Hide {
             global: sub.get_flag("global"),
             patterns: strings(sub, "pattern"),
@@ -226,9 +272,9 @@ pub(crate) fn parse(
         Some(("scratch", sub)) => Cli::Run(Opts {
             scratch: true,
             persist: sub.get_one::<String>("persist").cloned(),
-            ..run_opts(sub, harnesses, providers)
+            ..run_opts(sub, harnesses, providers, groups)
         }),
-        _ => Cli::Run(run_opts(&matches, harnesses, providers)),
+        _ => Cli::Run(run_opts(&matches, harnesses, providers, groups)),
     };
     Ok((cli, verbose))
 }
@@ -244,6 +290,7 @@ mod tests {
             &["pi".to_string()],
             &["ollama".to_string(), "openrouter".to_string()],
             "ollama",
+            &["video".to_string(), "web-2".to_string()],
         )
         .map(|(cli, _)| cli)
     }
@@ -290,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn tool_group_flags() {
+        assert!(run(&[]).groups.is_empty());
+        assert_eq!(run(&["--web-2", "--video"]).groups, ["video", "web-2"]);
+        assert_eq!(run(&["scratch", "--video"]).groups, ["video"]);
+        assert!(run(&["pi", "--", "--video"]).groups.is_empty());
+        assert!(matches!(cli(&["build", "--video", "pi"]),
+                         Ok(Cli::Build { harnesses, groups }) if harnesses == ["pi"] && groups == ["video"]));
+    }
+
+    #[test]
+    fn builtin_names_cover_flags_and_subcommands() {
+        let names = builtin_names();
+        for name in [
+            "internet", "shell", "org", "persist", "help", "scratch", "build", "config",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+    }
+
+    #[test]
     fn scratch_command() {
         let opts = run(&["scratch", "pi"]);
         assert!(opts.scratch && opts.persist.is_none());
@@ -306,7 +373,7 @@ mod tests {
     fn verbose_goes_anywhere_before_the_harness_args() {
         let verbose = |args: &[&str]| {
             let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama").map(|(_, verbose)| verbose)
+            parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama", &[]).map(|(_, verbose)| verbose)
         };
         assert!(!verbose(&[]).unwrap());
         for args in [&["-v"][..], &["--verbose", "pi"], &["scratch", "-v"], &["build", "-v"]] {
@@ -317,8 +384,10 @@ mod tests {
 
     #[test]
     fn other_commands() {
-        assert!(matches!(cli(&["build"]), Ok(Cli::Build(names)) if names.is_empty()));
-        assert!(matches!(cli(&["build", "pi"]), Ok(Cli::Build(names)) if names == ["pi"]));
+        assert!(
+            matches!(cli(&["build"]), Ok(Cli::Build { harnesses, groups }) if harnesses.is_empty() && groups.is_empty())
+        );
+        assert!(matches!(cli(&["build", "pi"]), Ok(Cli::Build { harnesses, .. }) if harnesses == ["pi"]));
         assert!(matches!(cli(&["hidden"]), Ok(Cli::Hidden)));
         assert!(matches!(
             cli(&["config"]),
@@ -360,6 +429,8 @@ mod tests {
             &["scratch", "--persist="],
             &["pi", "scratch"],
             &["--scratch"],
+            &["--video=x"],
+            &["--pentesting"],
             &["build", "nope"],
             &["hide"],
             &["hide", "--global"],

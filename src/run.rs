@@ -376,7 +376,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
 
     let packages = config::packages(conf, &harness_name)?;
-    let tools = config::tools(conf)?;
+    let tools = config::run_tools(conf, &opts.groups)?;
     let asked = opts
         .model
         .clone()

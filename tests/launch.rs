@@ -677,3 +677,45 @@ fn attach_takes_only_what_pen_itself_passes() {
     }
     assert!(bench.calls().is_empty());
 }
+
+#[test]
+fn a_tool_group_is_added_to_the_image_only_with_its_flag() {
+    let bench = Bench::new("groups");
+    bench.set_config(
+        "openrouter.key = op://test/fake/key\ntools = jq\ntools.video = ffmpeg, pip:yt-dlp\ntools.web = curl\n",
+    );
+    // The base image's build arguments, and what the agent is told.
+    let run = |args: &[&str]| {
+        fs::remove_dir_all(&bench.calls).unwrap();
+        fs::create_dir_all(&bench.calls).unwrap();
+        // `-v`: the tools line shows only with it.
+        let out = bench.pen(&[&["-v", "--openrouter", "--rebuild"], args].concat());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        let base = bench
+            .calls()
+            .into_iter()
+            .find(|(call, _)| call[0] == "build" && call.iter().any(|a| a.starts_with("localhost/playpen-base:")))
+            .expect("the base image is built");
+        let built = Call {
+            args: base.0,
+            stdin: String::new(),
+        };
+        let built: Vec<String> = built.values("--build-arg").iter().map(|a| a.to_string()).collect();
+        let fill = bench.started().1.unwrap().stdin;
+        (built, stderr(&out), fill)
+    };
+
+    let (built, out, fill) = run(&[]);
+    assert_eq!(built, ["TOOLS=jq"]);
+    assert!(out.contains("playpen: tools: jq\n"), "{out}");
+    assert!(!fill.contains("ffmpeg"));
+
+    let (built, out, fill) = run(&["--video"]);
+    assert_eq!(built, ["TOOLS=jq ffmpeg", "PIP_TOOLS=yt-dlp"]);
+    assert!(out.contains("playpen: tools: jq, ffmpeg, pip:yt-dlp\n"), "{out}");
+    assert!(fill.contains("jq, ffmpeg, pip:yt-dlp"), "{fill}");
+
+    // Groups come in the config's order, whatever the order of the flags.
+    let (built, _, _) = run(&["--web", "--video"]);
+    assert_eq!(built, ["TOOLS=jq ffmpeg curl", "PIP_TOOLS=yt-dlp"]);
+}
