@@ -373,8 +373,8 @@ fn the_provider_setting_goes_with_the_default_harness() {
     for (args, model) in [
         (&[][..], "reference for anthropic."),
         (&["claude"], "reference for anthropic."),
-        (&["--ollama"], "model ollama/"),
-        (&["pi"], "model ollama/"),
+        (&["--ollama"], "Model:        ollama / "),
+        (&["pi"], "Model:        ollama / "),
     ] {
         let out = pen(&dir, &conf, args);
         assert_ne!(out.status.code(), Some(0), "{args:?}");

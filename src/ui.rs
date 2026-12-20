@@ -65,6 +65,55 @@ pub(crate) fn warn(messages: &[String]) {
     }
 }
 
+/// One line of a run's summary. A `risky` value is one the WARNING block at
+/// the end is also about; it stands out here too.
+pub(crate) struct Row {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+    pub(crate) risky: bool,
+}
+
+impl Row {
+    pub(crate) fn new(label: &'static str, value: impl Into<String>) -> Row {
+        Row {
+            label,
+            value: value.into(),
+            risky: false,
+        }
+    }
+
+    pub(crate) fn risky(label: &'static str, value: impl Into<String>) -> Row {
+        Row {
+            risky: true,
+            ..Row::new(label, value)
+        }
+    }
+}
+
+/// Room for the longest label, `node_modules:`, and a space.
+const LABEL_WIDTH: usize = 14;
+
+/// The rows, values lined up; a value of several lines stays in its column.
+fn summary_text(rows: &[Row], color: bool) -> String {
+    let mut text = String::new();
+    for row in rows {
+        let label = format!("{}:", row.label);
+        let value = row.value.replace('\n', &format!("\n{:LABEL_WIDTH$}", ""));
+        let value = if row.risky && color {
+            format!("\x1b[1;33m{value}\x1b[0m")
+        } else {
+            value
+        };
+        text.push_str(&format!("{label:LABEL_WIDTH$}{value}\n"));
+    }
+    text
+}
+
+/// Print what a run is about to be, a setting a line.
+pub(crate) fn summary(rows: &[Row]) {
+    eprintln!("{}", summary_text(rows, style().color));
+}
+
 /// How long a step took, when that is worth saying.
 fn took(elapsed: Duration) -> String {
     match elapsed.as_secs() {
@@ -170,6 +219,22 @@ mod tests {
         assert_eq!(text, "WARNING: first line\n         second line");
         let colored = warning_text("first line", true);
         assert_eq!(colored, "\x1b[1;33mWARNING:\x1b[0m first line");
+    }
+
+    #[test]
+    fn the_summary_lines_up_and_risky_values_stand_out() {
+        let rows = [
+            Row::new("Harness", "pi"),
+            Row::risky("Persistence", "NONE"),
+            Row::new("Hidden", "2 files\nnote"),
+        ];
+        assert_eq!(
+            summary_text(&rows, false),
+            "Harness:      pi\nPersistence:  NONE\nHidden:       2 files\n              note\n"
+        );
+        let colored = summary_text(&rows, true);
+        assert!(colored.contains("Persistence:  \x1b[1;33mNONE\x1b[0m\n"), "{colored:?}");
+        assert!(colored.starts_with("Harness:      pi\n"), "{colored:?}");
     }
 
     #[test]

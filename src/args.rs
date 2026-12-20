@@ -369,7 +369,12 @@ mod tests {
             parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama", &[]).map(|(_, verbose)| verbose)
         };
         assert!(!verbose(&[]).unwrap());
-        for args in [&["-v"][..], &["--verbose", "pi"], &["--scratch", "-v"], &["build", "-v"]] {
+        for args in [
+            &["-v"][..],
+            &["--verbose", "pi"],
+            &["--scratch", "-v"],
+            &["build", "-v"],
+        ] {
             assert!(verbose(args).unwrap(), "{args:?}");
         }
         assert!(!verbose(&["pi", "--", "-v"]).unwrap());

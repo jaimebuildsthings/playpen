@@ -16,7 +16,7 @@ use crate::podman::{
 use crate::providers::{check_health, choose_model, list_models, read_key, Providers};
 use crate::repo::{
     check_guarded, check_repo, find_hidden, find_hidden_with, find_org, find_repo, ignored_but_visible, nested_git,
-    org_pattern_files, pattern_files, print_hidden, print_ignored, print_shown, shown_as_committed,
+    org_pattern_files, pattern_files, shown_as_committed,
 };
 use crate::secrets;
 use crate::signals::{self, check_interrupted};
@@ -75,16 +75,118 @@ impl Drop for Cleanup {
     }
 }
 
-/// Say what the agent will be able to reach, when it is only the model.
-/// The internet is a warning: see [`warnings`].
-fn print_network(internet: bool, cloud: bool, provider_name: &str) {
-    if internet {
-        eprintln!("playpen: network: the public internet, see the warning below");
-    } else if cloud {
-        eprintln!("playpen: network: the {provider_name} API only");
-    } else {
-        eprintln!("playpen: network: {provider_name} on this Mac only");
+/// Where the agent works.
+enum Workspace<'a> {
+    /// An empty volume, removed when the run ends.
+    Scratch,
+    /// A --persist folder.
+    Folder(&'a Path),
+    Repo(&'a Path),
+    /// An --org folder, and the repos in it the agent gets.
+    Org(&'a Path, &'a [String]),
+}
+
+/// What the summary at the start of a run says.
+struct Summary<'a> {
+    what: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    workspace: Workspace<'a>,
+    cloud: bool,
+    internet: bool,
+    github: Option<&'a str>,
+    packages: &'a [String],
+    tools: &'a [String],
+    hidden: &'a [secrets::Hidden],
+    notes: &'a [String],
+    /// Secret-looking files shown read-only, as they are committed.
+    shown: usize,
+    /// Gitignored files and folders the agent can still see.
+    visible: usize,
+}
+
+/// Up to four names, and how many more there are.
+fn some_of(names: &[String]) -> String {
+    let mut text = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 4 {
+        text.push_str(&format!(" and {} more", names.len() - 4));
     }
+    text
+}
+
+/// A run's settings, a line each. The risky ones are the ones [`warnings`]
+/// warns about.
+fn summary_rows(run: &Summary) -> Vec<ui::Row> {
+    use ui::Row;
+    let mut rows = vec![
+        Row::new("Harness", run.what),
+        Row::new("Model", format!("{} / {}", run.provider, run.model)),
+    ];
+    rows.extend(match run.workspace {
+        Workspace::Scratch => [
+            Row::new("Workspace", "empty scratch space"),
+            Row::risky("Persistence", "NONE: the work is lost when the run ends"),
+        ],
+        Workspace::Folder(folder) => [
+            Row::new("Workspace", folder.display().to_string()),
+            Row::new("Persistence", "kept, in that folder"),
+        ],
+        Workspace::Repo(root) => [
+            Row::new("Workspace", root.display().to_string()),
+            Row::new("Persistence", "kept, in the repo"),
+        ],
+        Workspace::Org(root, repos) => [
+            Row::new("Workspace", format!("{} (repos: {})", root.display(), repos.join(", "))),
+            Row::new("Persistence", "kept, in the repos"),
+        ],
+    });
+    rows.push(if run.internet {
+        Row::risky("Network", "INTERNET: the public internet")
+    } else if run.cloud {
+        Row::new("Network", format!("the {} API only", run.provider))
+    } else {
+        Row::new("Network", format!("OFFLINE: {} on this Mac only", run.provider))
+    });
+    rows.push(match run.github {
+        Some(repo) => Row::risky("GitHub", format!("ON: can push to {repo}")),
+        None => Row::new("GitHub", "off"),
+    });
+    if !run.packages.is_empty() {
+        rows.push(Row::new("Packages", run.packages.join(", ")));
+    }
+    if !run.tools.is_empty() {
+        rows.push(Row::new("Tools", run.tools.join(", ")));
+    }
+    let mut hidden = if run.hidden.is_empty() {
+        "no secret files found".to_string()
+    } else {
+        let names: Vec<String> = run
+            .hidden
+            .iter()
+            .map(|h| format!("{}{}", h.rel, if h.is_dir { "/" } else { "" }))
+            .collect();
+        format!("{}: {} (see `pen hidden`)", names.len(), some_of(&names))
+    };
+    for note in run.notes {
+        hidden.push_str(&format!("\n{note}"));
+    }
+    rows.push(Row::new("Hidden", hidden));
+    if run.shown > 0 {
+        rows.push(Row::new(
+            "Read-only",
+            format!("{} committed, unchanged secret files (see `pen hidden`)", run.shown),
+        ));
+    }
+    if run.visible > 0 {
+        rows.push(Row::new(
+            "Gitignored",
+            format!(
+                "{} still visible to the agent; hide secrets with `pen hide` (see `pen hidden`)",
+                run.visible
+            ),
+        ));
+    }
+    rows
 }
 
 /// What the user must not miss about this run, shown last before the agent
@@ -401,36 +503,15 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         choose_model(&provider_name, provider, asked, listed)?
     };
     let what = if opts.shell { "shell" } else { harness_name.as_str() };
-    if on_volume {
-        eprintln!("playpen: {what} on an empty scratch space, model {provider_name}/{model}");
+    // Before the summary, so it can say which repo a token is for.
+    let github_app = if opts.github {
+        Some(github::App::load(conf, &git_dirs)?)
     } else {
-        eprintln!("playpen: {what} on {}, model {provider_name}/{model}", root.display());
-        if !org_repos.is_empty() {
-            eprintln!("playpen: repos: {}", org_repos.join(", "));
-        }
-    }
-    // Settings the user made themselves: only on request.
-    if ui::verbose() {
-        if !packages.is_empty() {
-            eprintln!("playpen: packages: {}", packages.join(", "));
-        }
-        if !tools.is_empty() {
-            eprintln!("playpen: tools: {}", tools.join(", "));
-        }
-        if !opts.scratch {
-            eprintln!(
-                "playpen: node_modules: the sandbox's own, kept in the volume {}",
-                deps_volume(&root)
-            );
-        }
-        if tasks::available() {
-            eprintln!("playpen: tasks: the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`");
-        }
-    }
-    print_hidden(&hidden, &notes, 8);
-    print_shown(&shown, 8);
+        None
+    };
+    let github_repo = github_app.as_ref().map(github::App::repo);
+    let mut visible = Vec::new();
     if !on_volume {
-        let mut visible = Vec::new();
         for dir in &git_dirs {
             // Paths as that repo sees them, then back to paths from the root.
             let prefix = dir.strip_prefix(&root).ok().and_then(Path::to_str).unwrap_or("");
@@ -452,9 +533,46 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
                 _ => format!("{prefix}/{entry}"),
             }));
         }
-        print_ignored(&visible, 8);
     }
-    print_network(opts.internet, provider.cloud, &provider_name);
+    let workspace = if on_volume {
+        Workspace::Scratch
+    } else if opts.scratch {
+        Workspace::Folder(&root)
+    } else if org_repos.is_empty() {
+        Workspace::Repo(&root)
+    } else {
+        Workspace::Org(&root, &org_repos)
+    };
+    let mut rows = summary_rows(&Summary {
+        what: if opts.shell { "shell (bash)" } else { what },
+        provider: &provider_name,
+        model: &model,
+        workspace,
+        cloud: provider.cloud,
+        internet: opts.internet,
+        github: github_repo.as_deref(),
+        packages: &packages,
+        tools: &tools,
+        hidden: &hidden,
+        notes: &notes,
+        shown: shown.len(),
+        visible: visible.len(),
+    });
+    if ui::verbose() {
+        if !opts.scratch {
+            rows.push(ui::Row::new(
+                "node_modules",
+                format!("the sandbox's own, kept in the volume {}", deps_volume(&root)),
+            ));
+        }
+        if tasks::available() {
+            rows.push(ui::Row::new(
+                "Tasks",
+                "the agent can open more agents in Rex panes with `pen-task NAME [PROMPT]`",
+            ));
+        }
+    }
+    ui::summary(&rows);
     let rebasing_before = git_dirs.iter().any(|dir| rebasing(dir));
 
     let step = ui::Step::start("checking the Podman machine");
@@ -467,14 +585,6 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         rebuild_images(&conn, &[(harness_name.clone(), packages.clone())], &tools)?;
     }
     let images = ensure_images(&conn, &harness_name, &packages, &tools)?;
-    let mut github_repo = None;
-    let github_app = if opts.github {
-        let app = github::App::load(conf, &git_dirs)?;
-        github_repo = Some(app.repo());
-        Some(app)
-    } else {
-        None
-    };
 
     let run_name = new_run_name()?;
     let logs = data_dir().join("logs");
@@ -690,7 +800,105 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::warnings;
+    use super::{summary_rows, warnings, Summary, Workspace};
+    use crate::secrets::Hidden;
+    use std::path::Path;
+
+    fn summary(workspace: Workspace) -> Summary {
+        Summary {
+            what: "pi",
+            provider: "llamacpp",
+            model: "m",
+            workspace,
+            cloud: false,
+            internet: false,
+            github: None,
+            packages: &[],
+            tools: &[],
+            hidden: &[],
+            notes: &[],
+            shown: 0,
+            visible: 0,
+        }
+    }
+
+    /// Each row as `label: value`, with `!` after the label of a risky one.
+    fn lines(run: &Summary) -> Vec<String> {
+        summary_rows(run)
+            .iter()
+            .map(|row| format!("{}{}: {}", row.label, if row.risky { "!" } else { "" }, row.value))
+            .collect()
+    }
+
+    #[test]
+    fn the_summary_marks_what_the_warnings_are_about() {
+        let repo = lines(&summary(Workspace::Repo(Path::new("/r"))));
+        assert_eq!(
+            repo,
+            [
+                "Harness: pi",
+                "Model: llamacpp / m",
+                "Workspace: /r",
+                "Persistence: kept, in the repo",
+                "Network: OFFLINE: llamacpp on this Mac only",
+                "GitHub: off",
+                "Hidden: no secret files found",
+            ]
+        );
+        let scratch = lines(&summary(Workspace::Scratch));
+        assert!(scratch.contains(&"Persistence!: NONE: the work is lost when the run ends".to_string()));
+        assert!(lines(&summary(Workspace::Folder(Path::new("/n"))))
+            .contains(&"Persistence: kept, in that folder".to_string()));
+        let risky = lines(&Summary {
+            internet: true,
+            github: Some("o/r"),
+            ..summary(Workspace::Repo(Path::new("/r")))
+        });
+        assert!(
+            risky.contains(&"Network!: INTERNET: the public internet".to_string()),
+            "{risky:?}"
+        );
+        assert!(risky.contains(&"GitHub!: ON: can push to o/r".to_string()), "{risky:?}");
+        let cloud = lines(&Summary {
+            cloud: true,
+            ..summary(Workspace::Org(Path::new("/o"), &["a".to_string(), "b".to_string()]))
+        });
+        assert!(cloud.contains(&"Workspace: /o (repos: a, b)".to_string()), "{cloud:?}");
+        assert!(
+            cloud.contains(&"Network: the llamacpp API only".to_string()),
+            "{cloud:?}"
+        );
+    }
+
+    #[test]
+    fn the_summary_names_a_few_hidden_files_and_counts_the_rest() {
+        let hidden: Vec<Hidden> = ["a", "b", "c", "d", "e"]
+            .map(|rel| Hidden {
+                rel: rel.to_string(),
+                is_dir: rel == "e",
+                why: String::new(),
+            })
+            .to_vec();
+        let notes = ["x -> outside the repo, not mounted".to_string()];
+        let rows = lines(&Summary {
+            hidden: &hidden,
+            notes: &notes,
+            shown: 2,
+            visible: 3,
+            ..summary(Workspace::Repo(Path::new("/r")))
+        });
+        assert!(
+            rows.contains(
+                &"Hidden: 5: a, b, c, d and 1 more (see `pen hidden`)\nx -> outside the repo, not mounted".to_string()
+            ),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|row| row.starts_with("Read-only: 2 ")), "{rows:?}");
+        assert!(
+            rows.iter().any(|row| row.starts_with("Gitignored: 3 still visible")),
+            "{rows:?}"
+        );
+    }
 
     #[test]
     fn only_a_scratch_space_that_is_not_kept_warns_of_lost_work() {

@@ -449,23 +449,19 @@ pub(crate) fn print_shown(shown: &[Shown], limit: usize) {
     }
 }
 
-/// Print up to `limit` of them, and every note.
-pub(crate) fn print_hidden(hidden: &[secrets::Hidden], notes: &[String], limit: usize) {
+pub(crate) fn print_hidden(hidden: &[secrets::Hidden], notes: &[String]) {
     if hidden.is_empty() && notes.is_empty() {
         eprintln!("playpen: no secret files found to hide");
         return;
     }
     eprintln!("playpen: hidden from the container ({}):", hidden.len());
-    for item in hidden.iter().take(limit) {
+    for item in hidden {
         let slash = if item.is_dir { "/" } else { "" };
         if item.why.starts_with("matches") {
             eprintln!("  {}{slash}", item.rel);
         } else {
             eprintln!("  {}{slash}  ({})", item.rel, item.why);
         }
-    }
-    if hidden.len() > limit {
-        eprintln!("  ... and {} more: see `pen hidden`", hidden.len() - limit);
     }
     for note in notes {
         eprintln!("  {note}");

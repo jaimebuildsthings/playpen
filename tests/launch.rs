@@ -691,8 +691,7 @@ fn a_tool_group_is_added_to_the_image_only_with_its_flag() {
     let run = |args: &[&str]| {
         fs::remove_dir_all(&bench.calls).unwrap();
         fs::create_dir_all(&bench.calls).unwrap();
-        // `-v`: the tools line shows only with it.
-        let out = bench.pen(&[&["-v", "--openrouter", "--rebuild"], args].concat());
+        let out = bench.pen(&[&["--openrouter", "--rebuild"], args].concat());
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
         let base = bench
             .calls()
@@ -710,12 +709,12 @@ fn a_tool_group_is_added_to_the_image_only_with_its_flag() {
 
     let (built, out, fill) = run(&[]);
     assert_eq!(built, ["TOOLS=jq"]);
-    assert!(out.contains("playpen: tools: jq\n"), "{out}");
+    assert!(out.contains("Tools:        jq\n"), "{out}");
     assert!(!fill.contains("ffmpeg"));
 
     let (built, out, fill) = run(&["--video"]);
     assert_eq!(built, ["TOOLS=jq ffmpeg", "PIP_TOOLS=yt-dlp"]);
-    assert!(out.contains("playpen: tools: jq, ffmpeg, pip:yt-dlp\n"), "{out}");
+    assert!(out.contains("Tools:        jq, ffmpeg, pip:yt-dlp\n"), "{out}");
     assert!(fill.contains("jq, ffmpeg, pip:yt-dlp"), "{fill}");
 
     // Groups come in the config's order, whatever the order of the flags.

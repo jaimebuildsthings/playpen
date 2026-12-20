@@ -646,7 +646,7 @@ cd /workspace/api && git commit -q --allow-empty -m no 2>/dev/null && echo "REAC
     let (stdout, stderr) = assert_all_blocked(&out);
     assert!(stdout.contains("folders: api notes web"), "{stdout}");
     assert!(
-        stderr.contains("playpen: repos: api, web") && stderr.contains("api/.env"),
+        stderr.contains("(repos: api, web)") && stderr.contains("api/.env"),
         "{stderr}"
     );
 
@@ -740,7 +740,10 @@ pen-task --close sleeper; echo "close-again exit=$?"
         fs::read_to_string(&calls).unwrap_or_default(),
         fs::read_to_string(&log).unwrap_or_default()
     );
-    assert!(stderr.contains("playpen: tasks:"), "{seen}");
+    assert!(
+        stderr.contains("Tasks:        the agent can open more agents"),
+        "{seen}"
+    );
     assert!(stdout.contains("task-done"), "{seen}");
     for set in ["CapPrm", "CapEff", "CapBnd"] {
         assert!(stdout.contains(&format!("{set}:\t0000000000000000")), "{seen}");
@@ -1242,8 +1245,8 @@ echo done
         "{stdout}\n{stderr}"
     );
     assert!(
-        stderr.contains("playpen: tools: sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
+        stderr.contains("Tools:        sl, npm:semver@7.7.2, pip:black[colorama]==25.1.0"),
         "{stderr}"
     );
-    assert!(stderr.contains("playpen: packages: npm:pi-subagents"), "{stderr}");
+    assert!(stderr.contains("Packages:     npm:pi-subagents"), "{stderr}");
 }
