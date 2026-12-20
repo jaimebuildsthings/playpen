@@ -41,8 +41,10 @@ podman machine start playpen
 Then install `pen` with Homebrew, which builds it from source:
 
 ```sh
-brew install jaimebuildsthings/playpen/pen          # the latest release
-brew install --HEAD jaimebuildsthings/playpen/pen   # or the main branch
+brew tap jaimebuildsthings/playpen
+brew trust --tap jaimebuildsthings/playpen   # Homebrew loads only trusted taps
+brew install pen                             # the latest release
+brew install --HEAD pen                      # or the main branch
 ```
 
 Homebrew puts `pen`'s harness and provider files in
