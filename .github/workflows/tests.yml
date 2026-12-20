@@ -58,20 +58,16 @@ jobs:
           for _ in $(seq 30); do podman --connection playpen info > /dev/null 2>&1 && break; sleep 1; done
           podman --connection playpen info
       - name: Test
-        run: cargo test --locked --test container
+        run: |
+          set -o pipefail
+          cargo test --locked --test container 2>&1 | tee log
       - name: Diagnose (temporary)
         if: failure()
         run: |
-          probe='id -u; stat -c "%n %a %u:%g" / /workspace; grep CapEff /proc/self/status; cat /proc/self/attr/current; mkdir -p /workspace/x && echo made; touch /probe && echo root-writable; grep " / " /proc/mounts | cut -c1-120'
-          run() { podman --connection playpen run --rm --workdir / --security-opt=no-new-privileges --device /dev/fuse "$@" localhost/playpen-pi:latest -c "$probe" 2>&1 || true; }
-          {
-            podman --connection playpen info --format '{{.Version.Version}} {{.Store.GraphDriverName}} {{.Host.OCIRuntime.Name}} {{.Host.OCIRuntime.Version}} rootless={{.Host.Security.Rootless}} apparmor={{.Host.Security.AppArmorEnabled}}'
-            echo "== as the agent"; run --cap-drop=all --cap-add=SYS_ADMIN,SETPCAP --entrypoint bash
-            echo "== default caps"; run --entrypoint bash
-            sudo dmesg | grep -iE 'apparmor.*denied' | tail -n 5 || true
-          } > out 2>&1
-          cat out
-          echo "::notice::$(sed 's/%/%25/g' out | awk '{printf "%s%%0A", $0}')"
+          grep -E '^test ' log > out || true
+          sed -n '/^failures:/,$p' log | grep -v '^$' | cut -c1-400 | head -c 12000 >> out
+          split -C 3500 out part.
+          for part in part.*; do echo "::notice::$(sed 's/%/%25/g' "$part" | awk '{printf "%s%%0A", $0}')"; done
 
   badge:
     name: publish the coverage badge
