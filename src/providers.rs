@@ -169,8 +169,23 @@ pub(crate) fn list_models(provider: &Provider) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The most listed models named when one asked for is not there.
+const MAX_MODELS_NAMED: usize = 10;
+
+/// The listed model that `asked` names, in the server's spelling: the same
+/// name in any case, or, without a tag, the one tagged `:latest` (Ollama).
+fn find_listed(asked: &str, listed: &[String]) -> Option<String> {
+    let latest = format!("{asked}:latest");
+    let untagged = !asked.contains(':');
+    listed
+        .iter()
+        .find(|id| id.eq_ignore_ascii_case(asked))
+        .or_else(|| listed.iter().find(|id| untagged && id.eq_ignore_ascii_case(&latest)))
+        .cloned()
+}
+
 /// The model to start with, and all that the harness can offer, that one
-/// first.
+/// first. When the server lists models, the model must be one of them.
 pub(crate) fn choose_model(
     name: &str,
     provider: &Provider,
@@ -184,6 +199,17 @@ pub(crate) fn choose_model(
         return Err(fail!(
             "{name} lists no models. Name one with `--{name}=MODEL`, or check the server."
         ));
+    };
+    let model = if listed.is_empty() {
+        model
+    } else if let Some(id) = find_listed(&model, &listed) {
+        id
+    } else {
+        let mut has = listed[..listed.len().min(MAX_MODELS_NAMED)].join(", ");
+        if listed.len() > MAX_MODELS_NAMED {
+            has += &format!(", and {} more", listed.len() - MAX_MODELS_NAMED);
+        }
+        return Err(fail!("{name} has no model \"{model}\". It has: {has}."));
     };
     let mut models = vec![model.clone()];
     for id in listed {
@@ -280,8 +306,52 @@ mod tests {
         assert_eq!((model.as_str(), models), ("b", vec!["b".to_string(), "a".to_string()]));
         assert_eq!(choose("llamacpp", None, listed()).unwrap().0, "a");
         assert!(choose("llamacpp", None, vec![]).is_none());
-        let (model, models) = choose("ollama", None, listed()).unwrap();
-        assert_eq!((model.as_str(), models.len()), ("qwen3.8:27b", 3));
+        let listed = vec!["a".to_string(), "qwen3.8:27b".to_string()];
+        let (model, models) = choose("ollama", None, listed).unwrap();
+        assert_eq!((model.as_str(), models.len()), ("qwen3.8:27b", 2));
+    }
+
+    #[test]
+    fn a_model_the_server_does_not_list_is_refused_naming_what_it_has() {
+        let providers = load_providers().unwrap().providers;
+        let listed: Vec<String> = (1..=12).map(|i| format!("m{i}")).collect();
+        let Err(Fail(why)) = choose_model("llamacpp", &providers["llamacpp"], Some("nope".to_string()), listed) else {
+            panic!("a model the server does not have was accepted");
+        };
+        assert_eq!(
+            why,
+            "llamacpp has no model \"nope\". It has: m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, and 2 more."
+        );
+        // The provider's own default is checked too.
+        let listed = vec!["a".to_string()];
+        assert!(choose_model("ollama", &providers["ollama"], None, listed).is_err());
+    }
+
+    #[test]
+    fn a_model_name_matches_in_any_case_and_takes_the_servers_spelling() {
+        let providers = load_providers().unwrap().providers;
+        let listed = vec!["a".to_string(), "Org/Model-GGUF:Q4_K_M".to_string()];
+        let asked = Some("org/model-gguf:q4_k_m".to_string());
+        let (model, models) = choose_model("llamacpp", &providers["llamacpp"], asked, listed).unwrap();
+        assert_eq!(model, "Org/Model-GGUF:Q4_K_M");
+        assert_eq!(models, ["Org/Model-GGUF:Q4_K_M", "a"]);
+    }
+
+    #[test]
+    fn an_ollama_name_without_a_tag_matches_the_latest_tag() {
+        let providers = load_providers().unwrap().providers;
+        let listed = vec!["llama3:8b".to_string(), "llama3:latest".to_string()];
+        let asked = Some("llama3".to_string());
+        let (model, _) = choose_model("ollama", &providers["ollama"], asked, listed).unwrap();
+        assert_eq!(model, "llama3:latest");
+    }
+
+    #[test]
+    fn any_model_is_taken_when_the_server_lists_none() {
+        let providers = load_providers().unwrap().providers;
+        let asked = Some("anything".to_string());
+        let (model, _) = choose_model("llamacpp", &providers["llamacpp"], asked, vec![]).unwrap();
+        assert_eq!(model, "anything");
     }
 
     #[test]
