@@ -1,5 +1,6 @@
 //! The user's config file: loading, checking, and the settings read from it.
 
+use crate::args::builtin_names;
 use crate::error::{fail, Res};
 use crate::harness::harness_names;
 use crate::paths::{config_file, expand, real};
@@ -120,6 +121,7 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
             "github.key",
         ]
         .contains(&key.as_str())
+            || key.starts_with("tools.")
             || key.split_once('.').is_some_and(|(owner, setting)| {
                 providers
                     .providers
@@ -135,6 +137,10 @@ pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
         packages(conf, &harness)?;
     }
     tools(conf)?;
+    for group in tool_groups(conf) {
+        check_group(&group, providers)?;
+        tool_list(conf, &format!("tools.{group}"))?;
+    }
     if let Some(name) = conf.get("provider") {
         let Some(provider) = providers.providers.get(name) else {
             return Err(fail!("{}: `provider`: there is no provider `{name}`.", file.display()));
@@ -266,7 +272,71 @@ fn pip_package(name: &str) -> bool {
 /// `tools` setting: a comma-separated list of Debian packages and, marked
 /// with `npm:` or `pip:`, npm and PyPI ones.
 pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
-    let Some(list) = conf.get("tools") else {
+    tool_list(conf, "tools")
+}
+
+/// The names of the tool groups: `tools.<group>` settings, each a list
+/// like `tools` that is added to it when the run is given `--<group>`.
+pub(crate) fn tool_groups(conf: &Conf) -> Vec<String> {
+    conf.keys()
+        .filter_map(|key| key.strip_prefix("tools."))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A group name becomes a flag, so it must look like one and not be taken.
+fn check_group(name: &str, providers: &Providers) -> Res<()> {
+    let file = config_file();
+    let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !plain {
+        return Err(fail!(
+            "{}: `{name}` is not a tool group name: use lowercase letters, digits and hyphens.",
+            file.display()
+        ));
+    }
+    let taken = builtin_names()
+        .into_iter()
+        .chain(harness_names())
+        .chain(providers.providers.keys().cloned());
+    if taken.into_iter().any(|taken| taken == name) {
+        return Err(fail!(
+            "{}: tools.{name}: `--{name}` is already one of pen's flags, commands, harnesses or providers; give the group another name.",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The tool groups that can be given as flags; the others are refused when
+/// the config is checked.
+pub(crate) fn usable_groups(conf: &Conf, providers: &Providers) -> Vec<String> {
+    tool_groups(conf)
+        .into_iter()
+        .filter(|group| check_group(group, providers).is_ok())
+        .collect()
+}
+
+/// The tools for a run: `tools`, then each chosen group's in the config's
+/// order, so the image is the same whatever order the flags came in. A tool
+/// in more than one list is installed once.
+pub(crate) fn run_tools(conf: &Conf, groups: &[String]) -> Res<Vec<String>> {
+    let mut all = tools(conf)?;
+    for group in tool_groups(conf).iter().filter(|g| groups.contains(g)) {
+        for tool in tool_list(conf, &format!("tools.{group}"))? {
+            if !all.contains(&tool) {
+                all.push(tool);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The packages in the `setting` list (`tools` or a tool group).
+fn tool_list(conf: &Conf, setting: &str) -> Res<Vec<String>> {
+    let Some(list) = conf.get(setting) else {
         return Ok(Vec::new());
     };
     let names: Vec<String> = list
@@ -289,7 +359,7 @@ pub(crate) fn tools(conf: &Conf) -> Res<Vec<String>> {
             }
         };
         if !good {
-            return Err(fail!("tools: `{name}` is not a package name."));
+            return Err(fail!("{setting}: `{name}` is not a package name."));
         }
     }
     Ok(names)
@@ -377,6 +447,25 @@ mod tests {
         ] {
             assert!(!pip_package(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_run_gets_tools_and_the_chosen_groups_in_config_order() {
+        let conf: Conf = [
+            ("tools", "jq, curl"),
+            ("tools.video", "ffmpeg, curl"),
+            ("tools.web", "curl, pip:httpie"),
+            ("tools.zip", "unzip"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let run = |groups: &[&str]| {
+            let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+            run_tools(&conf, &groups).unwrap()
+        };
+        assert_eq!(run(&[]), ["jq", "curl"]);
+        assert_eq!(run(&["web", "video"]), ["jq", "curl", "ffmpeg", "pip:httpie"]);
+        assert_eq!(run(&["video", "web"]), ["jq", "curl", "ffmpeg", "pip:httpie"]);
     }
 
     #[test]

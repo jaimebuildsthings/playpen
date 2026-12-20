@@ -14,7 +14,7 @@ pub(crate) struct Facts<'a> {
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
     pub(crate) tasks: bool,
-    /// Extra system packages in the image, from the `tools` setting.
+    /// Extra packages in the image: `tools` and the groups chosen for the run.
     pub(crate) tools: &'a [String],
 }
 
