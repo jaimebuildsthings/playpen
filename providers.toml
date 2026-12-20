@@ -19,6 +19,12 @@
 #   health, health_hint   host:port on this Mac that must answer before
 #                   launch, and what to say when it doesn't (optional)
 
+# A [[models]] table describes models by name, whichever provider serves them:
+#
+#   match            text in the model's name, in any case
+#   thinking_levels  the only levels it takes, out of minimal, low, medium,
+#                    high and xhigh. Any other is sent as the next one down
+
 # Used when no cloud provider flag is given.
 default = "ollama"
 
@@ -37,6 +43,25 @@ health = "127.0.0.1:11434"
 health_hint = """
 Ollama isn't running on this Mac (nothing answered on 127.0.0.1:11434).
   Start it with `ollama serve` or open the Ollama app, or use a cloud provider such as --openrouter."""
+
+# llama.cpp's llama-server, started with `--port 8080`. It serves the one model
+# it was started with, whatever name is asked for.
+[providers.llamacpp]
+cloud = false
+upstream = "http://host.containers.internal:8080"
+# Only the OpenAI-compatible API.
+paths = ["/v1/"]
+base_path = "/v1"
+api = "openai-completions"
+thinking = "openai"
+default_model = "ggml-org/Inkling-2-Mini-GGUF:NVFP4"
+# Keep at or below llama-server's `-c`.
+context_window = 32768
+input = ["text", "image"]
+health = "127.0.0.1:8080"
+health_hint = """
+llama-server isn't running on this Mac (nothing answered on 127.0.0.1:8080).
+  Start it with `llama-server -hf <user>/<model> -c 32768 --port 8080`."""
 
 [providers.openrouter]
 cloud = true
@@ -70,3 +95,8 @@ auth_header = "Authorization"
 auth_format = "Bearer {}"
 # Marks the request as a subscription login; the API refuses the token without it.
 append = { "anthropic-beta" = "oauth-2025-04-20" }
+
+# Its chat template fails on any other level.
+[[models]]
+match = "qwen4"
+thinking_levels = ["low", "high", "xhigh"]

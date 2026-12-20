@@ -2,7 +2,7 @@
 
 use crate::error::{fail, Res};
 use crate::harness::{harness_dir, ConfigFile};
-use crate::providers::Provider;
+use crate::providers::Providers;
 use crate::{API_PORT, GATEWAY_HOST, PROXY_PORT};
 use std::fs;
 use std::path::Path;
@@ -13,11 +13,12 @@ pub(crate) type Vars = [(&'static str, serde_json::Value)];
 /// What harness templates can refer to.
 pub(crate) fn model_vars(
     provider_name: &str,
-    provider: &Provider,
+    providers: &Providers,
     model: &str,
     packages: &[String],
-) -> [(&'static str, serde_json::Value); 11] {
+) -> [(&'static str, serde_json::Value); 12] {
     use serde_json::json;
+    let provider = &providers.providers[provider_name];
     [
         ("packages", json!(packages)),
         ("proxy_url", json!(format!("http://{GATEWAY_HOST}:{PROXY_PORT}"))),
@@ -30,6 +31,7 @@ pub(crate) fn model_vars(
         ),
         ("api", json!(provider.api)),
         ("thinking", json!(provider.thinking)),
+        ("thinking_levels", json!(providers.thinking_levels(model))),
         ("context_window", json!(provider.context_window)),
         ("context_tokens", json!(provider.context_window.to_string())),
         ("input", json!(provider.input)),
@@ -118,12 +120,7 @@ mod tests {
 
     fn pi_config(provider: &str, model: &str) -> BTreeMap<String, serde_json::Value> {
         let providers = load_providers().unwrap();
-        let vars = model_vars(
-            provider,
-            &providers.providers[provider],
-            model,
-            &["npm:pi-example".to_string()],
-        );
+        let vars = model_vars(provider, &providers, model, &["npm:pi-example".to_string()]);
         let harness = load_harness("pi").unwrap();
         harness
             .config
@@ -139,7 +136,7 @@ mod tests {
 
     fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers.providers[provider], model, &[]);
+        let vars = model_vars(provider, &providers, model, &[]);
         let harness = load_harness("claude").unwrap();
         assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
         serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
@@ -176,6 +173,19 @@ mod tests {
         assert_eq!(settings["defaultProjectTrust"], "always");
         assert_eq!(settings["defaultModel"], "qwen3.8:27b");
         assert_eq!(settings["defaultProvider"], "ollama");
+    }
+
+    #[test]
+    fn pi_config_sends_only_thinking_levels_the_model_takes() {
+        for provider in ["llamacpp", "ollama"] {
+            let levels = |model: &str| {
+                let files = pi_config(provider, model);
+                files["/root/.pi/agent/models.json"]["providers"][provider]["models"][0]["thinkingLevelMap"].clone()
+            };
+            // Qwen4's chat template refuses "medium", the level Pi starts with.
+            assert_eq!(levels("x/Qwen4-35B:q4")["medium"], "low");
+            assert_eq!(levels("x/inkling"), serde_json::json!({}));
+        }
     }
 
     #[test]

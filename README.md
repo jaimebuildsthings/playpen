@@ -36,6 +36,7 @@ pen                             # default harness, local Ollama, no internet
 pen pi                          # name the harness
 pen --openrouter [model]        # use OpenRouter instead of Ollama
 pen --ollama <model>            # local Ollama with another model
+pen --llamacpp                  # local llama.cpp: llama-server on port 8080
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen --internet                  # allow the public internet for this run
