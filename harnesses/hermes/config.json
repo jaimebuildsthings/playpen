@@ -6,5 +6,9 @@
     "default": "{{model}}",
     "context_length": "{{context_window}}"
   },
+  "agent": {
+    "reasoning_effort": "high",
+    "disabled_toolsets": ["code_execution"]
+  },
   "updates": { "check": false }
 }
