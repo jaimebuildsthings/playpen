@@ -219,22 +219,22 @@ mod tests {
         let local = opencode_config("ollama", "qwen3.8:27b");
         assert_eq!(local["model"], "playpen/qwen3.8:27b");
         // No update checks, and sessions are never shared off the box.
-        assert_eq!(local["update"], "disable");
+        assert_eq!(local["autoupdate"], false);
         assert_eq!(local["share"], "disabled");
-        let playpen = &local["providers"]["playpen"];
-        assert_eq!(playpen["package"], "@opencode/ai/providers/openai-compatible");
-        assert_eq!(playpen["settings"]["baseURL"], "http://gateway.playpen:8080/v1");
-        assert_eq!(playpen["settings"]["apiKey"], "playpen-gateway");
+        let playpen = &local["provider"]["playpen"];
+        assert_eq!(playpen["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(playpen["options"]["baseURL"], "http://gateway.playpen:8080/v1");
+        assert_eq!(playpen["options"]["apiKey"], "playpen-gateway");
         // The context window is a number, taken from the provider.
         assert_eq!(playpen["models"]["qwen3.8:27b"]["limit"]["context"], 64000);
         // openrouter's base path, and a model ID with a slash, both resolve.
         let openrouter = opencode_config("openrouter", "x/y");
         assert_eq!(openrouter["model"], "playpen/x/y");
         assert_eq!(
-            openrouter["providers"]["playpen"]["settings"]["baseURL"],
+            openrouter["provider"]["playpen"]["options"]["baseURL"],
             "http://gateway.playpen:8080/api/v1"
         );
-        assert_eq!(openrouter["providers"]["playpen"]["models"]["x/y"]["name"], "x/y");
+        assert_eq!(openrouter["provider"]["playpen"]["models"]["x/y"]["name"], "x/y");
     }
 
     #[test]
