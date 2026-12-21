@@ -41,8 +41,10 @@ podman machine start playpen
 Then install `pen` with Homebrew, which builds it from source:
 
 ```sh
-brew install jaimebuildsthings/playpen/pen          # the latest release
-brew install --HEAD jaimebuildsthings/playpen/pen   # or the main branch
+brew tap jaimebuildsthings/playpen
+brew trust --tap jaimebuildsthings/playpen   # Homebrew loads only trusted taps
+brew install pen                             # the latest release
+brew install --HEAD pen                      # or the main branch
 ```
 
 Homebrew puts `pen`'s harness and provider files in
@@ -100,11 +102,11 @@ connection = playpen                         # Podman machine to run in (default
 ollama.model = qwen3.8:27b
 openrouter.model = openrouter/auto
 openrouter.key = op://vault/item/field       # needed for --openrouter
-anthropic.key = op://vault/item/field        # needed for --anthropic: a `claude setup-token` token
+anthropic.key = op://vault/item/field        # needed for --anthropic
 github.app = Iv23abc                         # needed for --github, see below
 github.key = op://vault/item/field           # the GitHub App's private key
 pi.packages = npm:pi-subagents, npm:pi-lens  # Pi packages, built into the image
-tools = imagemagick, npm:prettier@3.6.2      # extra Debian, npm and PyPI packages, in every image
+tools = imagemagick, npm:prettier@3.6.2      # extra packages, in every image
 tools.video = ffmpeg, pip:yt-dlp             # a tool group: added only with --video
 ```
 
@@ -126,7 +128,10 @@ names are lowercase letters, digits and hyphens, and can't be a name `pen`
 already uses as a flag, command, harness or provider. Each combination is its
 own image, built the first time it is used.
 
-playpen's own repo is always refused; to work on it, use a second clone.
+`pen` refuses the folder it reads its own files from: the checkout it was
+built from, or `PLAYPEN_SHARE_DIR`. To work on playpen with a `pen` built from
+a checkout, use a second clone.
+
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
 `PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
 
@@ -194,11 +199,11 @@ never talks to Rex; it only names the pane, at most 16 per run.
 ## Isolation
 
 - **Files:** the agent reaches the repo only through the file fence (see
-  `file-fence/README.md`). `.git` is read-only at any depth; with `--github` the
-  repo's own is writable, except its hooks and, but for new branches and
-  GitHub remotes, its config. No SSH agent,
-  Podman socket, credentials or host environment (except `TERM`). The agent
-  runs with no capabilities.
+  `file-fence/README.md`). `.git` is read-only at any depth; with `--github`
+  the repo's own is writable, except its hooks and, but for new branches and
+  GitHub remotes, its config. No SSH agent, Podman socket, credentials or
+  host environment (except `TERM` and `COLORTERM`). The agent runs with no
+  capabilities.
 - **Secrets:** `.env`, `.env.*` (not `.env.example` and similar), `*.pem`,
   `*.key`, `credentials.json` and `secrets/` don't exist for the agent, at
   any depth and in any spelling, including symlink targets and hard links.
@@ -256,19 +261,8 @@ Neither needs a rebuild, and neither can loosen the isolation.
 
 ## Tests
 
-```sh
-# no container
-cargo test --bins --test cli --test launch
-cargo test --manifest-path gateway/Cargo.toml
-cargo test --manifest-path file-fence/Cargo.toml
-# needs the machine
-cargo test --test container
-```
-
-`./coverage.sh` runs the ones that need no container and prints line coverage
-per crate. It needs `rustup component add llvm-tools` and
-`cargo install cargo-llvm-cov`. The fence itself is only built, and counted, on
-Linux. Every pull request runs all the tests.
+See [CONTRIBUTING.md](CONTRIBUTING.md#test). Every pull request runs all the
+tests.
 
 ## License
 
