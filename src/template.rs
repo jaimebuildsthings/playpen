@@ -205,6 +205,38 @@ mod tests {
         assert_eq!(subscription["model"], "sonnet");
     }
 
+    fn opencode_config(provider: &str, model: &str) -> serde_json::Value {
+        let providers = load_providers().unwrap();
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let harness = load_harness("opencode").unwrap();
+        // opencode's system config: it wins over the global and project opencode.json.
+        assert_eq!(harness.config[0].path, "/etc/opencode/opencode.json");
+        serde_json::from_str(&render("opencode", &harness.config[0], provider, &vars).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn opencode_config_points_only_at_the_gateway() {
+        let local = opencode_config("ollama", "qwen3.8:27b");
+        assert_eq!(local["model"], "playpen/qwen3.8:27b");
+        // No update checks, and sessions are never shared off the box.
+        assert_eq!(local["autoupdate"], false);
+        assert_eq!(local["share"], "disabled");
+        let playpen = &local["provider"]["playpen"];
+        assert_eq!(playpen["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(playpen["options"]["baseURL"], "http://gateway.playpen:8080/v1");
+        assert_eq!(playpen["options"]["apiKey"], "playpen-gateway");
+        // The context window is a number, taken from the provider.
+        assert_eq!(playpen["models"]["qwen3.8:27b"]["limit"]["context"], 64000);
+        // openrouter's base path, and a model ID with a slash, both resolve.
+        let openrouter = opencode_config("openrouter", "x/y");
+        assert_eq!(openrouter["model"], "playpen/x/y");
+        assert_eq!(
+            openrouter["provider"]["playpen"]["options"]["baseURL"],
+            "http://gateway.playpen:8080/api/v1"
+        );
+        assert_eq!(openrouter["provider"]["playpen"]["models"]["x/y"]["name"], "x/y");
+    }
+
     #[test]
     fn pi_local_config() {
         let files = pi_config("ollama", "qwen3.8:27b");
