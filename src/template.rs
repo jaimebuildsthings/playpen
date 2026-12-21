@@ -16,6 +16,7 @@ pub(crate) fn model_vars(
     providers: &Providers,
     model: &str,
     models: &[String],
+    context_window: Option<u64>,
     packages: &[String],
 ) -> [(&'static str, serde_json::Value); 13] {
     use serde_json::json;
@@ -35,17 +36,22 @@ pub(crate) fn model_vars(
         ("api", json!(provider.api)),
         ("thinking", json!(provider.thinking)),
         ("each_thinking_levels", json!(levels)),
-        ("context_window", json!(provider.context_window)),
-        ("context_tokens", json!(provider.context_window.to_string())),
+        ("context_window", json!(context_window)),
+        ("context_tokens", json!(context_window.map(|tokens| tokens.to_string()))),
         ("input", json!(provider.input)),
     ]
 }
 
-/// Replace {{name}} placeholders in text.
+/// Replace {{name}} placeholders in text. One with no value, such as an
+/// unknown context window, becomes nothing.
 pub(crate) fn fill_text(text: &str, vars: &Vars) -> String {
     let mut text = text.to_string();
     for (key, value) in vars {
-        let plain = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+        let plain = match value {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::String(value) => value.clone(),
+            value => value.to_string(),
+        };
         text = text.replace(&format!("{{{{{key}}}}}"), &plain);
     }
     text
@@ -86,9 +92,17 @@ fn repeat_for_models(items: &mut Vec<serde_json::Value>, vars: &Vars) {
 }
 
 /// Replace placeholders inside a JSON document. A string that is exactly one
-/// placeholder takes the value's own type, so "{{input}}" becomes a list.
+/// placeholder takes the value's own type, so "{{input}}" becomes a list. A
+/// key whose value is one with no value is left out, so that the harness
+/// uses its own default.
 fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
     use serde_json::Value;
+    let no_value = |value: &Value| {
+        value.as_str().is_some_and(|text| {
+            vars.iter()
+                .any(|(key, value)| value.is_null() && text == format!("{{{{{key}}}}}"))
+        })
+    };
     match node {
         Value::String(text) => match vars.iter().find(|(key, _)| *text == format!("{{{{{key}}}}}")) {
             Some((_, value)) => *node = value.clone(),
@@ -101,6 +115,7 @@ fn fill_json(node: &mut serde_json::Value, vars: &Vars) {
         Value::Object(map) => {
             *map = std::mem::take(map)
                 .into_iter()
+                .filter(|(_, value)| !no_value(value))
                 .map(|(key, mut value)| {
                     fill_json(&mut value, vars);
                     (fill_text(&key, vars), value)
@@ -159,12 +174,17 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn pi_config(provider: &str, model: &str) -> BTreeMap<String, serde_json::Value> {
+        pi_config_with(provider, model, Some(64000))
+    }
+
+    fn pi_config_with(provider: &str, model: &str, context: Option<u64>) -> BTreeMap<String, serde_json::Value> {
         let providers = load_providers().unwrap();
         let vars = model_vars(
             provider,
             &providers,
             model,
             &[model.to_string(), "other/model:q4".to_string()],
+            context,
             &["npm:pi-example".to_string()],
         );
         let harness = load_harness("pi").unwrap();
@@ -181,8 +201,12 @@ mod tests {
     }
 
     fn claude_settings(provider: &str, model: &str) -> serde_json::Value {
+        claude_settings_with(provider, model, Some(64000))
+    }
+
+    fn claude_settings_with(provider: &str, model: &str, context: Option<u64>) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], context, &[]);
         let harness = load_harness("claude").unwrap();
         assert_eq!(harness.config[0].path, "/etc/claude-code/managed-settings.json");
         serde_json::from_str(&render("claude", &harness.config[0], provider, &vars).unwrap()).unwrap()
@@ -207,7 +231,7 @@ mod tests {
 
     fn hermes_config(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], Some(64000), &[]);
         let harness = load_harness("hermes").unwrap();
         // Hermes's managed scope: it wins over the config.yaml in its home.
         assert_eq!(harness.config[0].path, "/etc/hermes/config.yaml");
@@ -238,7 +262,7 @@ mod tests {
 
     fn opencode_config(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], Some(64000), &[]);
         let harness = load_harness("opencode").unwrap();
         // opencode's system config: it wins over the global and project opencode.json.
         assert_eq!(harness.config[0].path, "/etc/opencode/opencode.json");
@@ -285,6 +309,22 @@ mod tests {
         assert_eq!(settings["defaultProjectTrust"], "always");
         assert_eq!(settings["defaultModel"], "qwen3.8:27b");
         assert_eq!(settings["defaultProvider"], "ollama");
+    }
+
+    #[test]
+    fn an_unknown_context_window_is_left_to_the_harness() {
+        let claude = claude_settings_with("llamacpp", "m", None);
+        assert!(
+            claude["env"].get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none(),
+            "{claude}"
+        );
+        assert_eq!(claude["env"]["ANTHROPIC_MODEL"], "m");
+        for provider in ["llamacpp", "openrouter"] {
+            let files = pi_config_with(provider, "m", None);
+            let model = &files["/root/.pi/agent/models.json"]["providers"][provider]["models"][0];
+            assert!(model.get("contextWindow").is_none(), "{model}");
+            assert_eq!(model["id"], "m");
+        }
     }
 
     #[test]

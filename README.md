@@ -102,6 +102,7 @@ harness = pi                                 # harness for plain `pen`
 provider = openrouter                        # provider for that harness (default: local)
 connection = playpen                         # Podman machine to run in (default)
 ollama.model = qwen3.8:27b
+llamacpp.context_window = 65536              # tokens, when the server can't say
 openrouter.model = openrouter/auto
 openrouter.key = op://vault/item/field       # needed for --openrouter
 anthropic.key = op://vault/item/field        # needed for --anthropic
@@ -136,6 +137,19 @@ a checkout, use a second clone.
 
 `PLAYPEN_CONFIG_DIR` and `PLAYPEN_DATA_DIR` move its config and log folders;
 `PLAYPEN_GITHUB_API` replaces GitHub's API address (for the tests).
+
+The context window the harness is told about, shown as `Context:` when a
+run starts, comes from the first of these that has one:
+
+1. `<provider>.context_window` in the config.
+2. The local server: llama-server's `/props`, or Ollama's `/api/ps` while the
+   model is loaded.
+3. `context_window` in `providers.toml`, set only for cloud providers.
+
+When the config and the server disagree, the config wins and `Context:` shows
+both in yellow. When nothing says, the harness uses its own default; for a
+local provider `Context:` shows that in yellow, because the default may be
+more than the server has. Set `<provider>.context_window` to fix it.
 
 With a local provider, Pi's `/model` lists every model the server had when
 `pen` started. For llama.cpp, start `llama-server` without a model to have it
