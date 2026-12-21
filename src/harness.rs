@@ -104,6 +104,35 @@ mod tests {
     }
 
     #[test]
+    fn hermes_keeps_its_state_in_the_history_volume_and_its_install_out_of_it() {
+        let hermes = load_harness("hermes").unwrap();
+        let home = &hermes.env["HERMES_HOME"];
+        assert_eq!(home, &hermes.history, "chats would not be kept");
+        assert_eq!(hermes.instructions.as_deref(), Some(format!("{home}/SOUL.md").as_str()));
+        // A profile: its install stays in the image's /root/.hermes, outside the volume.
+        assert!(home.starts_with("/root/.hermes/profiles/"), "{home}");
+    }
+
+    #[test]
+    fn opencode_keeps_its_state_in_the_history_volume_and_its_install_out_of_it() {
+        let opencode = load_harness("opencode").unwrap();
+        // opencode's data directory (XDG_DATA_HOME/opencode) holds its sessions.
+        assert_eq!(opencode.history, "/root/.local/share/opencode");
+        assert_eq!(
+            opencode.instructions.as_deref(),
+            Some("/root/.config/opencode/AGENTS.md")
+        );
+        // The managed system config is separate from the writable data dir, so
+        // the install and the chats never share a path.
+        assert_eq!(opencode.config[0].path, "/etc/opencode/opencode.json");
+        assert!(
+            !opencode.config[0].path.starts_with(&opencode.history),
+            "{}",
+            opencode.config[0].path
+        );
+    }
+
+    #[test]
     fn a_harness_cannot_mount_over_the_workspace() {
         for (index, bad) in [
             "/workspace",
