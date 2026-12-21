@@ -365,7 +365,9 @@ impl Fence {
             // The swapped names that exist for this repo folder.
             if let Some(beside) = self.beside(&object.rel) {
                 for (name, _) in read_folder(beside.as_raw_fd())? {
-                    let Ok(name) = String::from_utf8(name) else { continue };
+                    let Ok(name) = String::from_utf8(name) else {
+                        continue;
+                    };
                     if !valid_name(&name) || self.swap_for(&join(&object.rel, &name)).is_none() {
                         continue;
                     }
@@ -376,7 +378,9 @@ impl Fence {
             }
         }
         for (name, kind) in read_folder(object.fd.as_raw_fd())? {
-            let Ok(name) = String::from_utf8(name) else { continue };
+            let Ok(name) = String::from_utf8(name) else {
+                continue;
+            };
             if !valid_name(&name) {
                 continue;
             }

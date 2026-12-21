@@ -72,6 +72,14 @@ for subject in "Add a flag" "feat:add" "feat: " "Feat: add" "wip: add" "feat (cl
   check "rejects '${subject}'" no "$(verdict "${subject}")"
 done
 
+# tag_commit: a missing tag is nothing, even though gh prints GitHub's error
+# body on stdout when the API answers 404
+gh() { echo '{"message":"Not Found","documentation_url":"https://docs.github.com","status":"404"}'; return 1; }
+check "a missing tag points at no commit" "" "$(tag_commit repos/o/r v1.0.0)"
+gh() { [[ "$2" == */git/ref/tags/* ]] && echo "commit abc123"; }
+check "a lightweight tag points at its commit" abc123 "$(tag_commit repos/o/r v1.0.0)"
+unset -f gh
+
 if ((failures)); then
   echo "${failures} failed"
   exit 1

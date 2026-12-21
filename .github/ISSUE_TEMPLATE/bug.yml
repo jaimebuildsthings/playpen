@@ -15,4 +15,4 @@ body:
   - type: input
     attributes:
       label: Versions
-      description: macOS, `podman --version` and the commit of `pen`.
+      description: macOS, `podman --version` and `pen --version`.
