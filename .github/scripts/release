@@ -11,9 +11,10 @@
 #    make a release. Only subject lines count, which are what the lint check
 #    sees; main is squash-merged, so they are the titles of pull requests.
 # 3. Checks that Cargo.toml in that commit declares the same version, so that
-#    "pen --version" tells the truth. When it does not, the run fails and says
-#    which version to set: set it in a pull request, and its merge releases.
-#    This job never pushes to main.
+#    "pen --version" tells the truth. When it does not, the release waits: the
+#    run succeeds with a notice, and the release pull request that
+#    .github/scripts/release-pr keeps open sets the version. Its merge
+#    releases. This job never pushes to main.
 # 4. Tags the commit, publishes the release and makes the formula in the tap
 #    install it. The formula is written from .github/formula/pen.rb as it is in
 #    the released commit, so its install steps fit the source.
@@ -134,22 +135,53 @@ relation() { gh api "$1/compare/$2...$3" --jq .status; }
 
 file_at() { gh api "$1/contents/$2?ref=$3" -H "Accept: application/vnd.github.raw"; }
 
-# check_cargo_version API COMMIT VERSION fails, saying what to do, when
-# Cargo.toml in COMMIT does not declare VERSION.
-check_cargo_version() {
-  local declared
-  declared="$(file_at "$1" Cargo.toml "$2" | cargo_version)"
-  if [[ "${declared}" != "$3" ]]; then
-    echo "release: the commits since the last release make v$3, but Cargo.toml says ${declared:-no version}." >&2
-    echo "release: set version = \"$3\" in Cargo.toml (cargo updates Cargo.lock) in a pull request," >&2
-    echo "release: for example \"chore: release $3\". Its merge makes the release." >&2
+# clone_tap DIR clones the tap into DIR, which must not exist or be empty.
+clone_tap() { git clone --quiet --branch main "${TAP_REMOTE}" "$1"; }
+
+# plan API SHA FORMULA works out what SHA releases, given the formula that the
+# tap holds, and sets:
+#   PLAN_CURRENT   the version that the tap installs, empty before the first release
+#   PLAN_BASE      the commit that the tap installs, empty before the first release
+#   PLAN_NEXT      the version to release, empty when the commits call for none
+#   PLAN_SUBJECTS  the subjects of the commits since PLAN_BASE, one per line
+# The release pull request (.github/scripts/release-pr) uses it too.
+plan() {
+  local api="$1" sha="$2" installed status bump
+  PLAN_CURRENT="" PLAN_BASE="" PLAN_NEXT="" PLAN_SUBJECTS=""
+  if ! installed="$(installed_by <"$3")"; then
+    echo "release: the formula in the tap names a tag or revision that this cannot read" >&2
     return 1
   fi
+
+  if [[ -z "${installed}" ]]; then
+    PLAN_NEXT="$(file_at "${api}" Cargo.toml "${sha}" | cargo_version)"
+    if [[ ! "${PLAN_NEXT}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "release: Cargo.toml declares no version of the form 1.2.3 (${PLAN_NEXT:-none})" >&2
+      return 1
+    fi
+    echo "release: the tap names no release yet; the first one is v${PLAN_NEXT}, from Cargo.toml"
+    return 0
+  fi
+
+  read -r PLAN_CURRENT PLAN_BASE <<<"${installed}"
+  status="$(relation "${api}" "${PLAN_BASE}" "${sha}")"
+  if [[ "${status}" != ahead && "${status}" != identical ]]; then
+    echo "release: the tap installs ${PLAN_BASE}, which is not a commit of main before this one (${status})" >&2
+    return 1
+  fi
+  PLAN_SUBJECTS="$(gh api "${api}/compare/${PLAN_BASE}...${sha}" --paginate \
+    --jq '.commits[].commit.message | split("\n")[0]')"
+  bump="$(bump_of <<<"${PLAN_SUBJECTS}")"
+  if [[ "${bump}" == none ]]; then
+    echo "release: nothing to release since v${PLAN_CURRENT}"
+    return 0
+  fi
+  PLAN_NEXT="$(next_version "${PLAN_CURRENT}" "${bump}")"
 }
 
 main() {
   local api="repos/${GITHUB_REPOSITORY:?}" sha="${GITHUB_SHA:?}"
-  local dir formula installed current="" base="" status commits bump next released template
+  local dir formula current base status next declared released template
 
   if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
     echo "release: only main is released, not ${GITHUB_REF:-an unknown ref}" >&2
@@ -158,40 +190,21 @@ main() {
   if [[ "${TAP_REMOTE}" == git@* ]]; then use_deploy_key; fi
 
   dir="$(mktemp -d "${WORK}/tap.XXXXXX")"
-  git clone --quiet --branch main "${TAP_REMOTE}" "${dir}"
+  clone_tap "${dir}"
   formula="${dir}/Formula/pen.rb"
-  if ! installed="$(installed_by <"${formula}")"; then
-    echo "release: the formula in the tap names a tag or revision that this cannot read" >&2
-    return 1
-  fi
-
-  if [[ -z "${installed}" ]]; then
-    next="$(file_at "${api}" Cargo.toml "${sha}" | cargo_version)"
-    if [[ ! "${next}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-      echo "release: Cargo.toml declares no version of the form 1.2.3 (${next:-none})" >&2
-      return 1
-    fi
-    echo "release: the tap names no release yet; the first one is v${next}, from Cargo.toml"
-  else
-    read -r current base <<<"${installed}"
-    status="$(relation "${api}" "${base}" "${sha}")"
-    if [[ "${status}" != ahead && "${status}" != identical ]]; then
-      echo "release: the tap installs ${base}, which is not a commit of main before this one (${status})" >&2
-      return 1
-    fi
-    commits="$(gh api "${api}/compare/${base}...${sha}" --paginate \
-      --jq '.commits[].commit.message | split("\n")[0]')"
-    bump="$(bump_of <<<"${commits}")"
-    if [[ "${bump}" == none ]]; then
-      echo "release: nothing to release since v${current}"
-      return
-    fi
-    next="$(next_version "${current}" "${bump}")"
-  fi
+  plan "${api}" "${sha}" "${formula}"
+  current="${PLAN_CURRENT}" base="${PLAN_BASE}" next="${PLAN_NEXT}"
+  if [[ -z "${next}" ]]; then return 0; fi
 
   released="$(tag_commit "${api}" "v${next}")"
   if [[ -z "${released}" ]]; then
-    check_cargo_version "${api}" "${sha}" "${next}"
+    # The release pull request sets the version. Until it is merged, the
+    # release waits, and that is not a failure of this commit.
+    declared="$(file_at "${api}" Cargo.toml "${sha}" | cargo_version)"
+    if [[ "${declared}" != "${next}" ]]; then
+      echo "::notice title=Release pending::The commits since the last release make v${next}, but Cargo.toml says ${declared:-no version}. Merge the pull request \"chore: release ${next}\" to release it."
+      return 0
+    fi
     gh release create "v${next}" --repo "${GITHUB_REPOSITORY}" --target "${sha}" \
       --title "v${next}" --generate-notes
     echo "release: published v${next}"
@@ -207,7 +220,11 @@ main() {
       echo "release: the tag v${next} exists, but not on a commit of main after ${current:+v}${current:-the start}; remove it" >&2
       return 1
     fi
-    check_cargo_version "${api}" "${released}" "${next}"
+    declared="$(file_at "${api}" Cargo.toml "${released}" | cargo_version)"
+    if [[ "${declared}" != "${next}" ]]; then
+      echo "release: the tag v${next} is on a commit whose Cargo.toml says ${declared:-no version}; remove the tag" >&2
+      return 1
+    fi
     echo "release: v${next} was tagged before; updating the tap for it"
   fi
 

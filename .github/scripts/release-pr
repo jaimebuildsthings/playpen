@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Runs on every push to main, from .github/workflows/release-pr.yml, and keeps
+# the release pull request up to date: a draft titled "chore: release X.Y.Z",
+# from the branch release/next, that sets the version in Cargo.toml and
+# Cargo.lock to the one that the commits since the last release make. Its merge
+# is what the release job (.github/scripts/release) then tags and publishes.
+#
+# The version comes from the release script's own plan function, so the two
+# cannot disagree.
+#
+# - No release due, or Cargo.toml declares it already: closes the open release
+#   pull request, if there is one, and deletes its branch. Such a pull request
+#   is stale: commits only add to a release, so this happens only when the
+#   version was set some other way, and its diff would undo that or do nothing.
+# - A release due: makes release/next main plus one commit that sets the
+#   version, opens the pull request as a draft, or retitles the open one. When
+#   the branch already holds the same Cargo.toml and Cargo.lock it is left
+#   alone, and only the title and the list of commits are updated.
+#
+# GitHub starts no workflow for a pull request that a workflow opens or pushes
+# to with its GITHUB_TOKEN. The required checks run when someone marks the pull
+# request Ready for review, so when this changes the branch of one that was
+# ready, it turns it back into a draft.
+#
+# The commit is made with the GraphQL mutation createCommitOnBranch, so GitHub
+# signs it. Nothing here runs git commit or git push.
+#
+# Runs in a checkout of GITHUB_SHA. Needs GITHUB_REPOSITORY, GITHUB_SHA,
+# GITHUB_REF, cargo, jq and a gh that may write contents and pull requests. The
+# tap is public and is read over HTTPS, so this needs no deploy key.
+
+set -euo pipefail
+
+TAP_REMOTE="${TAP_REMOTE:-https://github.com/jaimebuildsthings/homebrew-playpen.git}"
+RELEASE_BRANCH="release/next"
+
+# shellcheck source=.github/scripts/release
+source "$(dirname "${BASH_SOURCE[0]}")/release"
+
+# set_cargo_version VERSION reads a Cargo.toml and prints it with the version
+# of its package set to VERSION.
+set_cargo_version() {
+  sed -E "/^\[package\]/,/^\[/ s/^version *= *\"[^\"]*\"/version = \"$1\"/"
+}
+
+# release_body VERSION CURRENT SUBJECTS prints the body of the pull request.
+release_body() {
+  echo "Releases v$1: sets the version in Cargo.toml and Cargo.lock. Its merge tags the release, publishes it and updates the Homebrew tap."
+  echo
+  if [[ -n "$3" ]]; then
+    echo "Commits since ${2:+v}${2:-the start}:"
+    echo
+    sed 's/^/- /' <<<"$3"
+    echo
+  fi
+  echo "**To run the required checks, mark this pull request Ready for review.** GitHub runs no checks on a pull request that a workflow opens or updates. A workflow keeps this one up to date after every push to main, and when it changes the branch it makes the pull request a draft again, so mark it ready again before merging."
+}
+
+# update_lock brings Cargo.lock in the checkout in line with Cargo.toml, and
+# fails when that changes more than the version of this package. cargo reads
+# the crates.io index for that, but downloads no crate.
+update_lock() {
+  local changed
+  cargo update --workspace --quiet
+  changed="$(git diff --numstat -- Cargo.lock)"
+  if [[ "${changed}" != $'1\t1\tCargo.lock' ]]; then
+    echo "release-pr: cargo update changed more in Cargo.lock than the version of this package:" >&2
+    git diff -- Cargo.lock >&2
+    return 1
+  fi
+}
+
+# branch_holds API FILE... succeeds when every FILE on the release branch is
+# the same as in the checkout. A missing branch holds nothing.
+branch_holds() {
+  local api="$1" file content
+  shift
+  for file in "$@"; do
+    content="$(file_at "${api}" "${file}" "${RELEASE_BRANCH}" 2>/dev/null)" || return 1
+    [[ "${content}" == "$(cat "${file}")" ]] || return 1
+  done
+}
+
+# commit_release API SHA HEADLINE makes the release branch SHA plus one commit
+# with Cargo.toml and Cargo.lock as they are in the checkout.
+commit_release() {
+  local api="$1" sha="$2" query
+  if gh api "${api}/git/ref/heads/${RELEASE_BRANCH}" --silent 2>/dev/null; then
+    gh api -X PATCH "${api}/git/refs/heads/${RELEASE_BRANCH}" -f sha="${sha}" -F force=true --silent
+  else
+    gh api "${api}/git/refs" -f ref="refs/heads/${RELEASE_BRANCH}" -f sha="${sha}" --silent
+  fi
+  query='mutation($input: CreateCommitOnBranchInput!) {
+    createCommitOnBranch(input: $input) { commit { oid } }
+  }'
+  jq -n --arg query "${query}" --arg repo "${GITHUB_REPOSITORY}" --arg branch "${RELEASE_BRANCH}" \
+    --arg head "${sha}" --arg headline "$3" \
+    --arg toml "$(base64 <Cargo.toml | tr -d '\n')" --arg lock "$(base64 <Cargo.lock | tr -d '\n')" \
+    '{query: $query, variables: {input: {
+      branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+      expectedHeadOid: $head,
+      message: {headline: $headline},
+      fileChanges: {additions: [{path: "Cargo.toml", contents: $toml}, {path: "Cargo.lock", contents: $lock}]}
+    }}}' |
+    gh api graphql --input - --jq '"release-pr: committed \(.data.createCommitOnBranch.commit.oid)"'
+}
+
+main() {
+  local api="repos/${GITHUB_REPOSITORY:?}" sha="${GITHUB_SHA:?}"
+  local owner="${GITHUB_REPOSITORY%%/*}" dir next declared open number node draft title body changed=0
+
+  if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
+    echo "release-pr: only main has a release pull request, not ${GITHUB_REF:-an unknown ref}" >&2
+    return 1
+  fi
+
+  dir="$(mktemp -d "${WORK}/tap.XXXXXX")"
+  clone_tap "${dir}"
+  plan "${api}" "${sha}" "${dir}/Formula/pen.rb"
+  next="${PLAN_NEXT}"
+  declared="$(cargo_version <Cargo.toml)"
+  open="$(gh api "${api}/pulls?state=open&base=main&head=${owner}:${RELEASE_BRANCH}" \
+    --jq '.[0] | select(. != null) | "\(.number) \(.node_id) \(.draft)"')"
+  read -r number node draft <<<"${open}"
+
+  if [[ -z "${next}" || "${next}" == "${declared}" ]]; then
+    if [[ -n "${number:-}" ]]; then
+      gh api "${api}/issues/${number}/comments" --silent \
+        -f body="No release is due any more, or Cargo.toml declares it already (${declared}), so this pull request is closed."
+      gh api -X PATCH "${api}/pulls/${number}" -f state=closed --silent
+      gh api -X DELETE "${api}/git/refs/heads/${RELEASE_BRANCH}" --silent || true
+      echo "release-pr: closed #${number}"
+    fi
+    echo "release-pr: no release pull request needed"
+    return 0
+  fi
+
+  title="chore: release ${next}"
+  body="$(release_body "${next}" "${PLAN_CURRENT}" "${PLAN_SUBJECTS}")"
+  set_cargo_version "${next}" <Cargo.toml >"${WORK}/Cargo.toml"
+  cat "${WORK}/Cargo.toml" >Cargo.toml
+  update_lock
+
+  if branch_holds "${api}" Cargo.toml Cargo.lock; then
+    echo "release-pr: ${RELEASE_BRANCH} already sets ${next}"
+  else
+    commit_release "${api}" "${sha}" "${title}"
+    changed=1
+  fi
+
+  if [[ -z "${number:-}" ]]; then
+    number="$(gh api "${api}/pulls" -f title="${title}" -f body="${body}" \
+      -f head="${RELEASE_BRANCH}" -f base=main -F draft=true --jq .number)"
+    echo "release-pr: opened #${number}"
+    return 0
+  fi
+  gh api -X PATCH "${api}/pulls/${number}" -f title="${title}" -f body="${body}" --silent
+  if ((changed)) && [[ "${draft}" == false ]]; then
+    gh api graphql --silent -f id="${node}" \
+      -f query='mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { clientMutationId } }'
+    echo "release-pr: #${number} changed, so it is a draft again"
+  fi
+  echo "release-pr: updated #${number}"
+}
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"

@@ -1,7 +1,11 @@
 name: tests
 
 on:
+  # ready_for_review as well, because GitHub starts no workflow for the release
+  # pull request, which a workflow opens and updates: marking it ready runs
+  # these checks. See .github/scripts/release-pr.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -85,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Shellcheck
-        run: shellcheck -x .github/scripts/release .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
+        run: shellcheck -x .github/scripts/release .github/scripts/release-pr .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
       - name: Test
         run: .github/scripts/test
 

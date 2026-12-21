@@ -80,6 +80,165 @@ gh() { [[ "$2" == */git/ref/tags/* ]] && echo "commit abc123"; }
 check "a lightweight tag points at its commit" abc123 "$(tag_commit repos/o/r v1.0.0)"
 unset -f gh
 
+# What follows runs the release and release-pr scripts whole, against a tap in
+# a local repository and a stubbed gh that answers from the GH_* variables and
+# logs every call. The scripts run as processes of their own, so that set -e
+# works in them as it does in CI.
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX")"
+trap 'rm -rf "${tmp}"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 RUNNER_TEMP="${tmp}"
+export GITHUB_REPOSITORY=o/r GITHUB_REF=refs/heads/main
+base=1111111111111111111111111111111111111111
+head=2222222222222222222222222222222222222222
+export GITHUB_SHA="${head}" GH_LOG="${tmp}/gh.log" GH_COMMIT="${tmp}/commit.json"
+cargo_toml() { printf '[package]\nname = "playpen"\nversion = "%s"\n\n[dependencies]\nclap = "4"\n' "$1"; }
+cargo_lock() { printf 'version = 4\n\n[[package]]\nname = "clap"\nversion = "%s"\n\n[[package]]\nname = "playpen"\nversion = "%s"\n' "$2" "$1"; }
+
+gh() {
+  echo "$*" >>"${GH_LOG}"
+  case "$*" in
+    "api repos/o/r/compare/"*"--jq .status") echo ahead ;;
+    "api repos/o/r/compare/"*) printf '%s\n' "${GH_SUBJECTS}" ;;
+    "api repos/o/r/git/ref/tags/"*)
+      if [[ -n "${GH_TAG}" ]]; then echo "commit ${GH_TAG}"; else echo '{"message":"Not Found"}' && return 1; fi ;;
+    "api repos/o/r/contents/Cargo.toml?ref=release/next "*) [[ -n "${GH_BRANCH}" ]] && cargo_toml "${GH_BRANCH}" ;;
+    "api repos/o/r/contents/Cargo.lock?ref=release/next "*) [[ -n "${GH_BRANCH}" ]] && cargo_lock "${GH_BRANCH}" 4.0.0 ;;
+    "api repos/o/r/contents/Cargo.toml?ref="*) cargo_toml "${GH_CARGO}" ;;
+    "api repos/o/r/contents/.github/formula/pen.rb?ref="*) cat "${GH_TEMPLATE}" ;;
+    "api repos/o/r/git/ref/heads/release/next "*) [[ -n "${GH_BRANCH}" ]] ;;
+    "api repos/o/r/pulls?state=open"*) if [[ -n "${GH_OPEN}" ]]; then echo "${GH_OPEN}"; fi ;;
+    "api repos/o/r/pulls "*) echo 7 ;;
+    "api graphql --input -"*) cat >"${GH_COMMIT}" ;;
+  esac
+}
+# Stands in for cargo update: sets the version of this package in Cargo.lock to
+# the one in Cargo.toml, and with GH_CARGO_BUMPS_DEPS a dependency too.
+cargo() {
+  local v
+  v="$(cargo_version <Cargo.toml)"
+  sed -E "/^name = \"playpen\"\$/{n;s/^version = .*/version = \"${v}\"/;}" Cargo.lock >Cargo.lock.new
+  if [[ -n "${GH_CARGO_BUMPS_DEPS:-}" ]]; then sed -i.bak 's/^version = "4.0.0"/version = "4.0.1"/' Cargo.lock.new; fi
+  mv Cargo.lock.new Cargo.lock
+}
+export -f gh cargo cargo_toml cargo_lock
+export GH_TEMPLATE="${here}/../formula/pen.rb" GH_SUBJECTS GH_TAG GH_CARGO GH_BRANCH GH_OPEN
+
+# new_tap FORMULA makes a tap that holds FORMULA and points TAP_REMOTE at it.
+new_tap() {
+  local t
+  t="$(mktemp -d "${tmp}/tap.XXXXXX")"
+  git init --quiet --bare --initial-branch=main "${t}/tap.git"
+  git init --quiet --initial-branch=main "${t}/seed"
+  mkdir "${t}/seed/Formula"
+  printf '%s\n' "$1" >"${t}/seed/Formula/pen.rb"
+  git -C "${t}/seed" add Formula/pen.rb
+  git -C "${t}/seed" -c user.name=t -c user.email=t@example.com commit --quiet -m seed
+  git -C "${t}/seed" push --quiet "${t}/tap.git" main
+  export TAP_REMOTE="${t}/tap.git"
+}
+tap_installs() { git --git-dir "${TAP_REMOTE}" show main:Formula/pen.rb | installed_by; }
+released_tap="$(sed -e "s/{{tag}}/v1.0.0/" -e "s/{{revision}}/${base}/" "${here}/../formula/pen.rb")"
+# scenario SUBJECTS CARGO [TAG BRANCH OPEN] resets the stubs and the tap
+scenario() {
+  GH_SUBJECTS="$1" GH_CARGO="$2" GH_TAG="${3:-}" GH_BRANCH="${4:-}" GH_OPEN="${5:-}"
+  : >"${GH_LOG}"
+  rm -f "${GH_COMMIT}"
+  new_tap "${released_tap}"
+}
+called() { if grep -qF -- "$1" "${GH_LOG}"; then echo yes; else echo no; fi; }
+# run SCRIPT runs it and prints its exit status after its output
+run() { "$@" 2>&1 && echo "exit 0" || echo "exit $?"; }
+
+# plan: what the commits since the release in the tap make
+scenario $'docs: a\nfix: b' 1.0.0
+printf '%s\n' "${released_tap}" >"${tmp}/formula.rb"
+plan repos/o/r "${head}" "${tmp}/formula.rb" >/dev/null
+check "plan: a fix after v1.0.0 makes 1.0.1" "1.0.0 1.0.1" "${PLAN_CURRENT} ${PLAN_NEXT}"
+check "plan: lists the subjects" $'docs: a\nfix: b' "${PLAN_SUBJECTS}"
+scenario 'docs: a' 1.0.0
+plan repos/o/r "${head}" "${tmp}/formula.rb" >/dev/null
+check "plan: docs alone make nothing" "" "${PLAN_NEXT}"
+printf '  url "https://example.com/v0.1.0.tar.gz"\n' >"${tmp}/formula.rb"
+plan repos/o/r "${head}" "${tmp}/formula.rb" >/dev/null
+check "plan: the first release is Cargo.toml's version" 1.0.0 "${PLAN_NEXT}"
+
+# release: waits, with a notice and no failure, while Cargo.toml lags
+scenario 'feat: a' 1.0.0
+out="$(run bash "${here}/release")"
+check "release: pending succeeds" "exit 0" "$(tail -n 1 <<<"${out}")"
+check "release: pending says so" yes "$(grep -q '^::notice title=Release pending::.*v1.1.0.*chore: release 1.1.0' <<<"${out}" && echo yes)"
+check "release: pending makes no release" no "$(called 'release create')"
+check "release: pending leaves the tap" "1.0.0 ${base}" "$(tap_installs)"
+# release: releases once Cargo.toml declares the version
+scenario $'feat: a\nchore: release 1.1.0' 1.1.0
+out="$(run bash "${here}/release")"
+check "release: releases" "exit 0" "$(tail -n 1 <<<"${out}")"
+check "release: publishes v1.1.0" yes "$(called "release create v1.1.0 --repo o/r --target ${head}")"
+check "release: updates the tap" "1.1.0 ${head}" "$(tap_installs)"
+# release: a tag on a commit whose Cargo.toml disagrees is still an error
+scenario 'feat: a' 1.0.0 3333333333333333333333333333333333333333
+out="$(run bash "${here}/release")"
+check "release: a mistagged version fails" "exit 1" "$(tail -n 1 <<<"${out}")"
+
+# release-pr runs in a checkout of main
+checkout="${tmp}/checkout"
+new_checkout() {
+  rm -rf "${checkout}"
+  git init --quiet "${checkout}"
+  cargo_toml "$1" >"${checkout}/Cargo.toml"
+  cargo_lock "$1" 4.0.0 >"${checkout}/Cargo.lock"
+  git -C "${checkout}" add Cargo.toml Cargo.lock
+  git -C "${checkout}" -c user.name=t -c user.email=t@example.com commit --quiet -m main
+}
+committed() { jq -r ".variables.input.fileChanges.additions[] | select(.path == \"$1\") | .contents" "${GH_COMMIT}" | base64 --decode; }
+release_pr() { (cd "${checkout}" && run bash "${here}/release-pr"); }
+
+# release-pr: a release due and no pull request yet
+scenario $'feat: a\nfix: b' 1.0.0
+new_checkout 1.0.0
+out="$(release_pr)"
+check "release-pr: opens one" "exit 0" "$(tail -n 1 <<<"${out}")"
+check "release-pr: makes the branch at main" yes "$(called "api repos/o/r/git/refs -f ref=refs/heads/release/next -f sha=${head}")"
+check "release-pr: commits on main" "${head} chore: release 1.1.0" \
+  "$(jq -r '.variables.input | "\(.expectedHeadOid) \(.message.headline)"' "${GH_COMMIT}")"
+check "release-pr: commits Cargo.toml" "$(cargo_toml 1.1.0)" "$(committed Cargo.toml)"
+check "release-pr: commits Cargo.lock" "$(cargo_lock 1.1.0 4.0.0)" "$(committed Cargo.lock)"
+check "release-pr: opens a draft" yes "$(called "api repos/o/r/pulls -f title=chore: release 1.1.0")"
+check "release-pr: as a draft" yes "$(called "-F draft=true")"
+check "release-pr: lists the commits" yes "$(called "- fix: b")"
+# release-pr: the open one already sets that version, so only its text changes
+scenario $'feat: a\nfix: b' 1.0.0 "" 1.1.0 "7 PR_node false"
+new_checkout 1.0.0
+out="$(release_pr)"
+check "release-pr: keeps a branch that is right" "exit 0" "$(tail -n 1 <<<"${out}")"
+check "release-pr: makes no commit then" no "$(called 'api graphql --input')"
+check "release-pr: retitles it" yes "$(called "api -X PATCH repos/o/r/pulls/7 -f title=chore: release 1.1.0")"
+check "release-pr: leaves it ready" no "$(called convertPullRequestToDraft)"
+# release-pr: a breaking change since: reset the branch, and make it a draft
+scenario $'feat: a\nfeat!: b' 1.0.0 "" 1.1.0 "7 PR_node false"
+new_checkout 1.0.0
+out="$(release_pr)"
+check "release-pr: updates one" "exit 0" "$(tail -n 1 <<<"${out}")"
+check "release-pr: resets the branch to main" yes "$(called "api -X PATCH repos/o/r/git/refs/heads/release/next -f sha=${head} -F force=true")"
+check "release-pr: commits 2.0.0" "$(cargo_toml 2.0.0)" "$(committed Cargo.toml)"
+check "release-pr: makes it a draft again" yes "$(called 'id=PR_node')"
+# release-pr: nothing due any more, or Cargo.toml has it: close the open one
+for due in "docs: a|1.0.0" "feat: a|1.1.0"; do
+  scenario "${due%|*}" "${due#*|}" "" 1.1.0 "7 PR_node true"
+  new_checkout "${due#*|}"
+  out="$(release_pr)"
+  check "release-pr: ${due} succeeds" "exit 0" "$(tail -n 1 <<<"${out}")"
+  check "release-pr: ${due} closes it" yes "$(called 'api -X PATCH repos/o/r/pulls/7 -f state=closed')"
+  check "release-pr: ${due} deletes the branch" yes "$(called 'api -X DELETE repos/o/r/git/refs/heads/release/next')"
+  check "release-pr: ${due} commits nothing" no "$(called 'api graphql --input')"
+done
+# release-pr: refuses a Cargo.lock in which more than the version changed
+scenario 'feat: a' 1.0.0
+new_checkout 1.0.0
+out="$(GH_CARGO_BUMPS_DEPS=1 release_pr)"
+check "release-pr: other changes to Cargo.lock fail" "exit 1" "$(tail -n 1 <<<"${out}")"
+check "release-pr: and commit nothing" no "$(called 'api graphql --input')"
+
 if ((failures)); then
   echo "${failures} failed"
   exit 1

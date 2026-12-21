@@ -45,8 +45,15 @@ Linux.
 
 Title a pull request as a Conventional Commit (`feat: …`, `fix(cli): …`,
 `feat!: …` for a breaking change), and its commits too. It is squash-merged,
-and the release job picks the next version from these titles. A release whose
-version differs from Cargo.toml's fails and names the version to set there.
+and the release job picks the next version from these titles.
+
+After every push to main, a workflow keeps a draft pull request,
+`chore: release X.Y.Z`, open while a release is due: it sets that version in
+Cargo.toml and Cargo.lock, and lists the commits it releases. GitHub runs no
+checks on a pull request that a workflow opens, so mark it Ready for review to
+run them, then merge it: the release job tags and publishes that commit. When a
+later merge changes the release, the workflow updates the pull request and
+makes it a draft again; mark it ready again. Do not set the version by hand.
 
 A change in behavior needs tests that cover it. Report security problems
 privately, as `SECURITY.md` says, not in a pull request.

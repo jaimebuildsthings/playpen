@@ -6,9 +6,11 @@ name: lint
 # copy of them. pull_request_target would run the copy on main, but GitHub
 # blocks that event in public repositories by default, and this check is not
 # worth lifting that block: such a change shows in the diff of the pull request.
+# ready_for_review runs it on the release pull request, which a workflow opens
+# and updates, and so starts no workflow itself. See .github/scripts/release-pr.
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read
