@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Checks the format of the three crates and runs clippy on them, as CI does.
+# The gateway and the file fence are crates of their own, outside the
+# workspace. CI and the pre-push hook in .githooks both run this, so they
+# cannot drift apart. Run from anywhere: .github/scripts/lint
+#
+# The fence in file-fence is built only on Linux, so on a Mac clippy checks the
+# rest of that crate and CI checks the fence.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+manifests=(Cargo.toml gateway/Cargo.toml file-fence/Cargo.toml)
+
+for manifest in "${manifests[@]}"; do
+  cargo fmt --manifest-path "${manifest}" --check
+done
+for manifest in "${manifests[@]}"; do
+  cargo clippy --locked --manifest-path "${manifest}" --all-targets -- -D warnings
+done
