@@ -11,8 +11,8 @@ See Setup in the README for the Podman machine `pen` needs.
 ## Test
 
 ```sh
-cargo fmt --check   # and with --manifest-path gateway/Cargo.toml, file-fence/Cargo.toml
-cargo clippy --all-targets -- -D warnings
+# cargo fmt --check and cargo clippy on all three crates, as CI runs them
+.github/scripts/lint
 # no container
 cargo test --bins --test cli --test launch
 cargo test --manifest-path gateway/Cargo.toml
@@ -23,8 +23,18 @@ cargo test --manifest-path file-fence/Cargo.toml
 cargo test --test container
 ```
 
-CI runs every test on every pull request, plus `cargo fmt --check` and
-`cargo clippy` on all three crates and shellcheck on the scripts.
+CI runs every test on every pull request, plus `.github/scripts/lint` and
+shellcheck on the scripts.
+
+To run `.github/scripts/lint` before every `git push`, and stop the push when
+it fails, turn on the hook in `.githooks` once in your clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+`git push --no-verify` skips it. On a Mac, clippy skips the fence in
+`file-fence`, which is built only on Linux; CI checks it.
 
 `./coverage.sh` runs the tests that need no container and prints line
 coverage per crate. It needs `rustup component add llvm-tools` and
