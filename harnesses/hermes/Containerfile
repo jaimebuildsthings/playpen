@@ -1,0 +1,17 @@
+# The shared image in `base/`: common tools, and the `tools` setting.
+ARG BASE
+FROM $BASE
+# Latest stable Hermes Agent at build time, with its own installer; `pen build
+# hermes` rebuilds to update it. It puts the code, its Python and its tools in
+# /root/.hermes. No browser, no computer-use driver, no setup questions. The
+# Node.js it fetches needs libatomic.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL -o /tmp/hermes-install.sh https://hermesagent.com/install.sh \
+ && bash /tmp/hermes-install.sh --non-interactive --skip-browser --skip-computer-use \
+ && rm /tmp/hermes-install.sh \
+ && ln -sf /root/.hermes/hermes-agent/.hermes/bin/hermes /usr/local/bin/hermes \
+ && hermes --version
+# Unused: this harness has no add-on packages.
+ARG PACKAGES=""
