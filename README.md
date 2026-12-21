@@ -2,6 +2,7 @@
 
 # playpen
 
+[![release](https://img.shields.io/github/v/release/jaimebuildsthings/playpen)](https://github.com/jaimebuildsthings/playpen/releases/latest)
 ![coverage](../../raw/badges/coverage.svg)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
