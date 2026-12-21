@@ -225,7 +225,10 @@ mod tests {
         assert_eq!(local["updates"]["check"], false);
         // A local model runs Hermes best thinking hard, without its Python tool.
         assert_eq!(local["agent"]["reasoning_effort"], "high");
-        assert_eq!(local["agent"]["disabled_toolsets"], serde_json::json!(["code_execution"]));
+        assert_eq!(
+            local["agent"]["disabled_toolsets"],
+            serde_json::json!(["code_execution"])
+        );
         // Hermes's own `openrouter` provider would want a key of its own.
         let openrouter = hermes_config("openrouter", "x/y");
         assert_eq!(openrouter["model"]["provider"], "custom");
