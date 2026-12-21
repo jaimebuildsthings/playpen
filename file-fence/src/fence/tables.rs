@@ -100,7 +100,9 @@ impl Tables {
 
     /// The kernel dropped `nlookup` references to a node.
     pub(super) fn forget(&mut self, ino: u64, nlookup: u64) {
-        let Some(node) = self.nodes.get_mut(&ino) else { return };
+        let Some(node) = self.nodes.get_mut(&ino) else {
+            return;
+        };
         node.refs = node.refs.saturating_sub(nlookup);
         if node.refs == 0 {
             let key = (node.parent, node.name.clone());
