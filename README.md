@@ -71,6 +71,7 @@ pen --ollama <model>            # local Ollama with another model
 pen --llamacpp [model]          # local llama.cpp: llama-server on port 8080
 pen claude                      # Claude Code, on local Ollama
 pen claude --anthropic [model]  # Claude Code on your Claude subscription
+pen opencode                    # opencode (sst/opencode), on local Ollama
 pen --internet                  # allow the public internet for this run
 pen --github                    # let the agent commit, push and use gh here
 pen --org=acme                  # every repo in <root>/acme at once (or a path)
@@ -146,6 +147,12 @@ started.
 
 Chat history is kept per harness and repo in Podman volumes named
 `playpen-history-<harness>-<repo>`.
+
+opencode gets its model in its system config (`/etc/opencode/opencode.json`),
+which wins over any global or project `opencode.json`. To use another model,
+name it when you start, such as `pen opencode --ollama <model>`. Its history
+volume holds opencode's data directory, so the sessions it writes are kept.
+`pen`'s description of the sandbox goes in opencode's global `AGENTS.md`.
 
 Every `node_modules` folder the agent sees is the sandbox's own, at any depth:
 built for Linux, kept per repo in the volume `playpen-deps-<repo>`, and never

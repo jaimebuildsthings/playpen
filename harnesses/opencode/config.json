@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "playpen/{{model}}",
+  "update": "disable",
+  "share": "disabled",
+  "providers": {
+    "playpen": {
+      "name": "playpen gateway",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "{{base_url}}",
+        "apiKey": "playpen-gateway"
+      },
+      "models": {
+        "{{model}}": {
+          "name": "{{model}}",
+          "limit": { "context": "{{context_window}}" }
+        }
+      }
+    }
+  }
+}

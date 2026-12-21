@@ -1,0 +1,22 @@
+# opencode, the open-source terminal coding agent (sst/opencode).
+#
+# Settings are explained in ../README.md.
+
+command = ["opencode"]
+
+# opencode's data directory (XDG_DATA_HOME/opencode): sessions, storage, auth
+# and logs. opencode itself stays in the image's global npm prefix, so that
+# `pen build opencode` updates it.
+history = "/root/.local/share/opencode"
+
+# opencode's global instructions file, read in every session before any
+# workspace AGENTS.md; playpen describes the sandbox in it. (Without it,
+# opencode would fall back to ~/.claude/CLAUDE.md.)
+instructions = "/root/.config/opencode/AGENTS.md"
+
+# opencode's system config wins over the global and project opencode.json, so
+# neither the agent nor a repo's config can point it elsewhere. JSON is the
+# config format, and a .json template has its values escaped.
+[[config]]
+path = "/etc/opencode/opencode.json"
+template = "config.json"

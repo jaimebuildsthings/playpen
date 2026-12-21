@@ -1,0 +1,10 @@
+# The shared image in `base/`: common tools, and the `tools` setting.
+ARG BASE
+FROM $BASE
+# Latest opencode (sst/opencode) at build time; `pen build opencode` rebuilds
+# to update it. Its npm package pulls the matching prebuilt binary through an
+# optional dependency and links it in a postinstall step, so scripts stay on.
+RUN npm install -g opencode-ai@latest && opencode --version \
+    && rm -rf /root/.npm
+# Unused: this harness has no add-on packages.
+ARG PACKAGES=""
