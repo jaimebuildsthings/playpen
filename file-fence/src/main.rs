@@ -22,7 +22,10 @@
 //!   - `fill`: `fill` (Linux only);
 //!   - `helper`: what the agent's `gh`, git and `pen-task` call (Linux only).
 
+// libc's stat and statvfs field types differ between targets, so the casts in
+// the fence are needed on some and unnecessary on others.
 #[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)]
 mod fence;
 #[cfg(target_os = "linux")]
 mod fill;
