@@ -55,11 +55,16 @@ files are filled in as plain text.
 {{gateway_url}}     the gateway itself, without the provider's base path
 {{api}}             the provider's `api`
 {{thinking}}        the provider's `thinking`
-{{context_window}}  a number
+{{context_window}}  a number, or nothing when it is unknown (see below)
 {{context_tokens}}  the same, as text
 {{input}}           a list, such as ["text", "image"]
 {{packages}}        a list: the `<name>.packages` setting
 {{proxy_url}}       the gateway's proxy, which answers only with --internet
 ```
+
+When the context window is unknown, a JSON key whose value is only
+`"{{context_window}}"` or `"{{context_tokens}}"` is left out, so the harness
+uses its own default. Elsewhere, and in other files, the placeholder becomes
+empty text.
 
 The real key is never available; give the agent any placeholder key.

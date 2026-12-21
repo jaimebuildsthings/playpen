@@ -13,7 +13,10 @@ use crate::podman::{
     check_machine, collect_garbage, deps_volume, fill_run_volume, history_volume, mount, network_range, podman, quiet,
     volume_mount,
 };
-use crate::providers::{check_health, choose_model, list_models, read_key, start_warm_up, Providers};
+use crate::providers::{
+    check_health, choose_model, context_window, list_models, read_key, server_context_window, start_warm_up,
+    ContextSource, ContextWindow, Providers,
+};
 use crate::repo::{
     check_guarded, check_persist_folder, check_repo, find_hidden, find_hidden_with, find_org, find_repo,
     ignored_but_visible, nested_git, org_pattern_files, pattern_files, shown_as_committed,
@@ -91,6 +94,8 @@ struct Summary<'a> {
     what: &'a str,
     provider: &'a str,
     model: &'a str,
+    /// What the harness is told the context window is, if anything.
+    context: Option<ContextWindow>,
     workspace: Workspace<'a>,
     cloud: bool,
     internet: bool,
@@ -114,6 +119,48 @@ fn some_of(names: &[String]) -> String {
     text
 }
 
+/// A number with commas between thousands: 65,536.
+fn thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// The context window and where it came from. Risky when the config
+/// overrides a server that says otherwise, or when nothing says what a local
+/// server's is: the harness's own guess may be more than it has.
+fn context_row(provider: &str, context: Option<ContextWindow>, cloud: bool) -> ui::Row {
+    let Some(context) = context else {
+        let set = format!("set it with `pen config {provider}.context_window <tokens>`");
+        return match cloud {
+            true => ui::Row::new("Context", format!("the harness's default; {set}")),
+            false => ui::Row::risky("Context", format!("unknown, so the harness's default; {set}")),
+        };
+    };
+    let tokens = thousands(context.tokens);
+    let from = match context.source {
+        ContextSource::Server => format!("the {provider} server"),
+        ContextSource::Config => format!("config: {provider}.context_window"),
+        ContextSource::Default => "providers.toml".to_string(),
+    };
+    match context.server_differs {
+        Some(server) => ui::Row::risky(
+            "Context",
+            format!(
+                "{tokens} tokens (from {from}; the server runs with {})",
+                thousands(server)
+            ),
+        ),
+        None => ui::Row::new("Context", format!("{tokens} tokens (from {from})")),
+    }
+}
+
 /// A run's settings, a line each. The risky ones are the ones [`warnings`]
 /// warns about.
 fn summary_rows(run: &Summary) -> Vec<ui::Row> {
@@ -121,6 +168,7 @@ fn summary_rows(run: &Summary) -> Vec<ui::Row> {
     let mut rows = vec![
         Row::new("Harness", run.what),
         Row::new("Model", format!("{} / {}", run.provider, run.model)),
+        context_row(run.provider, run.context, run.cloud),
     ];
     rows.extend(match run.workspace {
         Workspace::Scratch => [
@@ -515,6 +563,17 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         }
         choose_model(&provider_name, provider, asked, listed)?
     };
+    // Asked before the warm-up starts, so the server is not busy loading.
+    let server_window = if opts.shell {
+        None
+    } else {
+        server_context_window(provider, &model)
+    };
+    let context = context_window(
+        server_window,
+        config::context_window(conf, &provider_name)?,
+        provider.context_window,
+    );
     // Loads while the images, the gateway and the container get ready.
     let warming = if opts.shell {
         None
@@ -566,6 +625,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         what: if opts.shell { "shell (bash)" } else { what },
         provider: &provider_name,
         model: &model,
+        context,
         workspace,
         cloud: provider.cloud,
         internet: opts.internet,
@@ -618,7 +678,14 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     };
 
     // Harness config: written by the tool, mounted read-only.
-    let vars = model_vars(&provider_name, providers, &model, &models, &packages);
+    let vars = model_vars(
+        &provider_name,
+        providers,
+        &model,
+        &models,
+        context.map(|c| c.tokens),
+        &packages,
+    );
     let command: Vec<String> = if opts.shell {
         vec!["bash".to_string()]
     } else {
@@ -825,6 +892,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
 #[cfg(test)]
 mod tests {
     use super::{summary_rows, warnings, Summary, Workspace};
+    use crate::providers::{ContextSource, ContextWindow};
     use crate::secrets::Hidden;
     use crate::ui::Tone;
     use std::path::Path;
@@ -834,6 +902,11 @@ mod tests {
             what: "pi",
             provider: "llamacpp",
             model: "m",
+            context: Some(ContextWindow {
+                tokens: 32768,
+                source: ContextSource::Default,
+                server_differs: None,
+            }),
             workspace,
             cloud: false,
             internet: false,
@@ -871,6 +944,7 @@ mod tests {
             [
                 "Harness: pi",
                 "Model: llamacpp / m",
+                "Context: 32,768 tokens (from providers.toml)",
                 "Workspace: /r",
                 "Persistence+: kept, in the repo",
                 "Network+: OFFLINE: llamacpp on this Mac only",
@@ -900,6 +974,56 @@ mod tests {
         assert!(
             cloud.contains(&"Network+: the llamacpp API only".to_string()),
             "{cloud:?}"
+        );
+    }
+
+    #[test]
+    fn the_summary_says_where_the_context_window_came_from() {
+        let context = |tokens, source, server_differs| {
+            lines(&Summary {
+                context: Some(ContextWindow {
+                    tokens,
+                    source,
+                    server_differs,
+                }),
+                ..summary(Workspace::Repo(Path::new("/r")))
+            })[2]
+                .clone()
+        };
+        assert_eq!(
+            context(65536, ContextSource::Server, None),
+            "Context: 65,536 tokens (from the llamacpp server)"
+        );
+        assert_eq!(
+            context(1_048_576, ContextSource::Config, None),
+            "Context: 1,048,576 tokens (from config: llamacpp.context_window)"
+        );
+        // The harness would be told about more, or less, than the server has.
+        assert_eq!(
+            context(16384, ContextSource::Config, Some(65536)),
+            "Context!: 16,384 tokens (from config: llamacpp.context_window; the server runs with 65,536)"
+        );
+    }
+
+    #[test]
+    fn an_unknown_context_window_says_how_to_set_it() {
+        let unknown = |cloud| {
+            lines(&Summary {
+                context: None,
+                cloud,
+                ..summary(Workspace::Repo(Path::new("/r")))
+            })[2]
+                .clone()
+        };
+        // A local server's window is set by how it was started: the
+        // harness's own guess may be more than it has.
+        assert_eq!(
+            unknown(false),
+            "Context!: unknown, so the harness's default; set it with `pen config llamacpp.context_window <tokens>`"
+        );
+        assert_eq!(
+            unknown(true),
+            "Context: the harness's default; set it with `pen config llamacpp.context_window <tokens>`"
         );
     }
 

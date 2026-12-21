@@ -84,11 +84,16 @@ pub(crate) struct Provider {
     pub(crate) models_url: Option<String>,
     /// Where to ask, from this Mac, for the model to be loaded into memory.
     pub(crate) warmup_url: Option<String>,
+    /// Where to ask, from this Mac, for the context window the server runs
+    /// with: llama-server's `/props`.
+    pub(crate) props_url: Option<String>,
+    /// The same, from Ollama's list of loaded models, `/api/ps`.
+    pub(crate) ps_url: Option<String>,
     /// Names the harness takes that the model list leaves out: not checked.
     #[serde(default)]
     pub(crate) aliases: Vec<String>,
-    #[serde(default = "default_context_window")]
-    pub(crate) context_window: u64,
+    /// Only for a cloud provider: a local server's depends on how it runs.
+    pub(crate) context_window: Option<u64>,
     #[serde(default = "default_input")]
     pub(crate) input: Vec<String>,
     pub(crate) auth_header: Option<String>,
@@ -98,10 +103,6 @@ pub(crate) struct Provider {
     pub(crate) append: BTreeMap<String, String>,
     pub(crate) health: Option<String>,
     pub(crate) health_hint: Option<String>,
-}
-
-fn default_context_window() -> u64 {
-    128_000
 }
 
 fn default_input() -> Vec<String> {
@@ -313,6 +314,102 @@ pub(crate) fn start_warm_up(provider: &Provider, model: &str) -> Option<Receiver
         let _ = send.send(outcome);
     });
     Some(receive)
+}
+
+/// Where a run's context window came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ContextSource {
+    /// What the running server said it runs with.
+    Server,
+    /// `<provider>.context_window` in the config file.
+    Config,
+    /// The provider's `context_window` in providers.toml.
+    Default,
+}
+
+/// The context window the harness is told about, and where it came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContextWindow {
+    pub(crate) tokens: u64,
+    pub(crate) source: ContextSource,
+    /// What the server runs with, when the config says otherwise.
+    pub(crate) server_differs: Option<u64>,
+}
+
+/// The config's value over the server's, and the server's over the
+/// provider's default.
+/// None when nothing says.
+pub(crate) fn context_window(server: Option<u64>, config: Option<u64>, default: Option<u64>) -> Option<ContextWindow> {
+    Some(match (config, server) {
+        (Some(tokens), server) => ContextWindow {
+            tokens,
+            source: ContextSource::Config,
+            server_differs: server.filter(|server| *server != tokens),
+        },
+        (None, Some(tokens)) => ContextWindow {
+            tokens,
+            source: ContextSource::Server,
+            server_differs: None,
+        },
+        (None, None) => ContextWindow {
+            tokens: default?,
+            source: ContextSource::Default,
+            server_differs: None,
+        },
+    })
+}
+
+/// The context window in a llama-server `/props` reply: what each request
+/// can use. None when it doesn't say, or says 0, as the router does for a
+/// model that is not loaded.
+fn n_ctx_from_props(body: &str) -> Option<u64> {
+    let props: serde_json::Value = serde_json::from_str(body).ok()?;
+    props["default_generation_settings"]["n_ctx"]
+        .as_u64()
+        .filter(|n| *n > 0)
+}
+
+/// The context length Ollama runs `model` with, from its `/api/ps` list of
+/// loaded models. None when the model is not loaded.
+fn context_length_from_ps(body: &str, model: &str) -> Option<u64> {
+    let ps: serde_json::Value = serde_json::from_str(body).ok()?;
+    let is_model = |name: &serde_json::Value| name.as_str().is_some_and(|name| name.eq_ignore_ascii_case(model));
+    ps["models"]
+        .as_array()?
+        .iter()
+        .find(|loaded| is_model(&loaded["model"]) || is_model(&loaded["name"]))?["context_length"]
+        .as_u64()
+        .filter(|n| *n > 0)
+}
+
+/// The largest `/props` or `/api/ps` reply read. `/props` holds the chat
+/// template.
+const MAX_PROPS: u64 = 4 * 1024 * 1024;
+
+/// Ask a local server for the context window it runs `model` with. None
+/// when it can't say quickly: down, an old version, or the model not loaded.
+/// llama-server's router is told not to load the model for this; the warm-up
+/// does that.
+pub(crate) fn server_context_window(provider: &Provider, model: &str) -> Option<u64> {
+    if provider.cloud {
+        return None;
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(2))
+        .redirects(0)
+        .build();
+    let read = |request: ureq::Request| {
+        let mut body = String::new();
+        let response = request.call().ok()?;
+        response.into_reader().take(MAX_PROPS).read_to_string(&mut body).ok()?;
+        Some(body)
+    };
+    if let Some(url) = &provider.props_url {
+        let request = agent.get(url).query("model", model).query("autoload", "false");
+        return n_ctx_from_props(&read(request)?);
+    }
+    let url = provider.ps_url.as_ref()?;
+    context_length_from_ps(&read(agent.get(url))?, model)
 }
 
 /// Fetch the provider key from 1Password. It only ever lives in memory.
@@ -564,5 +661,85 @@ mod tests {
         ));
         assert!(already_loaded("Model already loaded"));
         assert!(!already_loaded(r#"{"error":{"message":"model not found"}}"#));
+    }
+
+    #[test]
+    fn the_context_window_is_read_from_llama_servers_props() {
+        // Cut down from llama-server's /props.
+        let props = r#"{"default_generation_settings": {"id": 0, "n_ctx": 65536, "params": {"n_predict": -1}},
+            "total_slots": 1, "model_path": "m.gguf", "chat_template": "{{ messages }}"}"#;
+        assert_eq!(n_ctx_from_props(props), Some(65536));
+    }
+
+    #[test]
+    fn a_props_reply_without_a_context_window_is_taken_as_unknown() {
+        // The router reports 0 for a model that is not loaded.
+        assert_eq!(
+            n_ctx_from_props(r#"{"default_generation_settings": {"n_ctx": 0}}"#),
+            None
+        );
+        assert_eq!(n_ctx_from_props(r#"{"n_ctx": 65536}"#), None);
+        assert_eq!(
+            n_ctx_from_props(r#"{"default_generation_settings": {"n_ctx": "65536"}}"#),
+            None
+        );
+        assert_eq!(
+            n_ctx_from_props(r#"{"error": {"code": 400, "message": "model is not loaded"}}"#),
+            None
+        );
+        assert_eq!(n_ctx_from_props("<html>Not Found</html>"), None);
+    }
+
+    #[test]
+    fn ollamas_context_window_is_that_of_the_loaded_model() {
+        // Cut down from Ollama's /api/ps.
+        let ps = r#"{"models": [
+            {"name": "llama3:latest", "model": "llama3:latest", "context_length": 8192},
+            {"name": "qwen3.8:27b", "model": "qwen3.8:27b", "size_vram": 1, "context_length": 65536}
+        ]}"#;
+        assert_eq!(context_length_from_ps(ps, "Qwen3.8:27b"), Some(65536));
+        // Not loaded: unknown, not another model's.
+        assert_eq!(context_length_from_ps(ps, "mistral:latest"), None);
+        assert_eq!(context_length_from_ps(r#"{"models": []}"#, "llama3:latest"), None);
+        // An older Ollama doesn't say.
+        let old = r#"{"models": [{"name": "llama3:latest", "model": "llama3:latest"}]}"#;
+        assert_eq!(context_length_from_ps(old, "llama3:latest"), None);
+        assert_eq!(context_length_from_ps("not json", "llama3:latest"), None);
+    }
+
+    #[test]
+    fn the_config_beats_the_server_and_the_server_beats_the_default() {
+        let window = |tokens, source, server_differs| ContextWindow {
+            tokens,
+            source,
+            server_differs,
+        };
+        use ContextSource::*;
+        assert_eq!(
+            context_window(Some(65536), None, None),
+            Some(window(65536, Server, None))
+        );
+        assert_eq!(
+            context_window(None, Some(16384), None),
+            Some(window(16384, Config, None))
+        );
+        assert_eq!(
+            context_window(Some(16384), Some(16384), None),
+            Some(window(16384, Config, None))
+        );
+        assert_eq!(
+            context_window(Some(65536), Some(16384), None),
+            Some(window(16384, Config, Some(65536)))
+        );
+        // Only a cloud provider has one in providers.toml.
+        assert_eq!(
+            context_window(None, None, Some(200000)),
+            Some(window(200000, Default, None))
+        );
+        assert_eq!(
+            context_window(Some(65536), None, Some(200000)),
+            Some(window(65536, Server, None))
+        );
+        assert_eq!(context_window(None, None, None), None);
     }
 }

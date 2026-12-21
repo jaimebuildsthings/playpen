@@ -110,31 +110,33 @@ pub(crate) fn change_config(key: &str, value: Option<&str>, providers: &Provider
 pub(crate) fn check_config(conf: &Conf, providers: &Providers) -> Res<()> {
     let file = config_file();
     for key in conf.keys() {
-        let known = [
-            "root",
-            "protect",
-            "harness",
-            "provider",
-            "connection",
-            "tools",
-            "github.app",
-            "github.key",
-        ]
-        .contains(&key.as_str())
-            || key.starts_with("tools.")
-            || key.split_once('.').is_some_and(|(owner, setting)| {
-                providers
-                    .providers
-                    .get(owner)
-                    .is_some_and(|p| setting == "model" || (setting == "key" && p.cloud))
-                    || (setting == "packages" && harness_names().iter().any(|h| h == owner))
-            });
+        let known =
+            [
+                "root",
+                "protect",
+                "harness",
+                "provider",
+                "connection",
+                "tools",
+                "github.app",
+                "github.key",
+            ]
+            .contains(&key.as_str())
+                || key.starts_with("tools.")
+                || key.split_once('.').is_some_and(|(owner, setting)| {
+                    providers.providers.get(owner).is_some_and(|p| {
+                        setting == "model" || setting == "context_window" || (setting == "key" && p.cloud)
+                    }) || (setting == "packages" && harness_names().iter().any(|h| h == owner))
+                });
         if !known {
             return Err(fail!("{}: unknown setting `{key}`.", file.display()));
         }
     }
     for harness in harness_names() {
         packages(conf, &harness)?;
+    }
+    for provider in providers.providers.keys() {
+        context_window(conf, provider)?;
     }
     tools(conf)?;
     for group in tool_groups(conf) {
@@ -203,6 +205,22 @@ pub(crate) fn default_provider(conf: &Conf, providers: &Providers, harness: &str
         .filter(|_| harness == default_harness(conf))
         .unwrap_or(&providers.default)
         .clone()
+}
+
+/// The context window the user says `provider` has
+/// (`<provider>.context_window`), in tokens.
+pub(crate) fn context_window(conf: &Conf, provider: &str) -> Res<Option<u64>> {
+    let key = format!("{provider}.context_window");
+    let Some(value) = conf.get(&key) else {
+        return Ok(None);
+    };
+    match value.parse::<u64>() {
+        Ok(tokens) if tokens > 0 => Ok(Some(tokens)),
+        _ => Err(fail!(
+            "{}: `{key}`: `{value}` is not a number of tokens, such as 65536.",
+            config_file().display()
+        )),
+    }
 }
 
 /// The add-on packages (plugins) the user wants in a harness's image, from
@@ -484,5 +502,19 @@ mod tests {
     fn a_comment_marker_in_a_value_does_not_survive() {
         let conf = parse_config(&edited("", "root", Some("/a #b")), Path::new("config")).unwrap();
         assert_ne!(conf["root"], "/a #b");
+    }
+
+    #[test]
+    fn a_context_window_is_set_per_provider_as_a_number_of_tokens() {
+        let providers = crate::providers::load_providers().unwrap();
+        let conf = |value: &str| -> Conf { [("llamacpp.context_window".to_string(), value.to_string())].into() };
+        assert!(check_config(&conf("65536"), &providers).is_ok());
+        assert_eq!(context_window(&conf("65536"), "llamacpp").unwrap(), Some(65536));
+        assert_eq!(context_window(&Conf::new(), "llamacpp").unwrap(), None);
+        for bad in ["", "0", "-1", "64k", "65,536", "1.5"] {
+            assert!(check_config(&conf(bad), &providers).is_err(), "{bad:?} was taken");
+        }
+        let unknown: Conf = [("nope.context_window".to_string(), "1".to_string())].into();
+        assert!(check_config(&unknown, &providers).is_err());
     }
 }
