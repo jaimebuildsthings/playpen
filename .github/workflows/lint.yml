@@ -2,13 +2,12 @@
 # Commits. See .github/scripts/lint-commits.
 name: lint
 
-# pull_request_target runs this file and the script as they are on main, not
-# the copies in the pull request, so a pull request cannot change the check
-# that judges it. It runs no code from the pull request: it only reads the
-# title and the commit subjects through the API. A change to the check takes
-# effect once it is merged.
+# A pull request that changes this file or the script is judged by its own
+# copy of them. pull_request_target would run the copy on main, but GitHub
+# blocks that event in public repositories by default, and this check is not
+# worth lifting that block: such a change shows in the diff of the pull request.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
