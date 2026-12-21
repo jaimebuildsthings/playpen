@@ -118,8 +118,10 @@ use_deploy_key() {
 # there is no such tag. It asks for the tag by its full name, so that a branch
 # of the same name cannot stand in.
 tag_commit() {
-  local type="" sha=""
-  read -r type sha < <(gh api "$1/git/ref/tags/$2" --jq '.object | "\(.type) \(.sha)"' 2>/dev/null) || true
+  local found type="" sha=""
+  # On a 404 gh prints GitHub's error body on stdout, so only a success counts.
+  found="$(gh api "$1/git/ref/tags/$2" --jq '.object | "\(.type) \(.sha)"' 2>/dev/null)" || return 0
+  read -r type sha <<<"${found}"
   if [[ "${type}" == tag ]]; then
     sha="$(gh api "$1/git/tags/${sha}" --jq .object.sha)"
   fi
