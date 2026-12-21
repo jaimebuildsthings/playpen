@@ -104,6 +104,16 @@ mod tests {
     }
 
     #[test]
+    fn hermes_keeps_its_state_in_the_history_volume_and_its_install_out_of_it() {
+        let hermes = load_harness("hermes").unwrap();
+        let home = &hermes.env["HERMES_HOME"];
+        assert_eq!(home, &hermes.history, "chats would not be kept");
+        assert_eq!(hermes.instructions.as_deref(), Some(format!("{home}/SOUL.md").as_str()));
+        // A profile: its install stays in the image's /root/.hermes, outside the volume.
+        assert!(home.starts_with("/root/.hermes/profiles/"), "{home}");
+    }
+
+    #[test]
     fn opencode_keeps_its_state_in_the_history_volume_and_its_install_out_of_it() {
         let opencode = load_harness("opencode").unwrap();
         // opencode's data directory (XDG_DATA_HOME/opencode) holds its sessions.
