@@ -231,7 +231,7 @@ mod tests {
 
     fn hermes_config(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], Some(64000), &[]);
         let harness = load_harness("hermes").unwrap();
         // Hermes's managed scope: it wins over the config.yaml in its home.
         assert_eq!(harness.config[0].path, "/etc/hermes/config.yaml");
@@ -262,7 +262,7 @@ mod tests {
 
     fn opencode_config(provider: &str, model: &str) -> serde_json::Value {
         let providers = load_providers().unwrap();
-        let vars = model_vars(provider, &providers, model, &[model.to_string()], &[]);
+        let vars = model_vars(provider, &providers, model, &[model.to_string()], Some(64000), &[]);
         let harness = load_harness("opencode").unwrap();
         // opencode's system config: it wins over the global and project opencode.json.
         assert_eq!(harness.config[0].path, "/etc/opencode/opencode.json");

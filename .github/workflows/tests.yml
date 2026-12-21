@@ -70,18 +70,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The gateway and the file fence are crates of their own, outside the
-      # workspace.
-      - name: Format
-        run: |
-          for manifest in Cargo.toml gateway/Cargo.toml file-fence/Cargo.toml; do
-            cargo fmt --manifest-path "$manifest" --check
-          done
-      - name: Clippy
-        run: |
-          for manifest in Cargo.toml gateway/Cargo.toml file-fence/Cargo.toml; do
-            cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
-          done
+      # The pre-push hook in .githooks runs the same script.
+      - name: Format and clippy
+        run: .github/scripts/lint
 
   scripts:
     name: release and lint scripts
@@ -94,7 +85,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Shellcheck
-        run: shellcheck -x .github/scripts/release .github/scripts/lint-commits .github/scripts/test
+        run: shellcheck -x .github/scripts/release .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
       - name: Test
         run: .github/scripts/test
 
