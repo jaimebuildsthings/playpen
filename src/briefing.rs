@@ -6,6 +6,9 @@ pub(crate) struct Facts<'a> {
     /// The repo's folder name (or the folder holding the repos); none on a
     /// scratch run.
     pub(crate) repo: Option<&'a str>,
+    /// On a scratch run with --persist: the name of the user's folder that is
+    /// mounted as the scratch space, so what is written there is kept.
+    pub(crate) persisted: Option<&'a str>,
     /// On an --org run: the repos, each a folder in `folder`.
     pub(crate) repos: &'a [String],
     /// Where the repo or scratch space is in the container.
@@ -39,9 +42,17 @@ pub(crate) fn text(facts: &Facts) -> String {
              is thrown away when the session ends, so keep work in `{folder}`.\n",
             folder = facts.folder
         ),
-        None => "- **Files:** `/workspace` is a scratch space, not a git repo. Unless the user said\n  \
-                 it is kept, it is thrown away when the session ends.\n"
-            .to_string(),
+        None => match facts.persisted {
+            Some(name) => format!(
+                "- **Files:** `{folder}` is the user's folder `{name}`, live, not a git repo. What\n  \
+                 you write here is kept. Everything outside `{folder}` is thrown away when the\n  \
+                 session ends.\n",
+                folder = facts.folder
+            ),
+            None => "- **Files:** `/workspace` is a scratch space, not a git repo. Unless the user said\n  \
+                     it is kept, it is thrown away when the session ends.\n"
+                .to_string(),
+        },
     };
     out += "- **Secrets:** secret files (`.env`, `*.pem`, `*.key`, `credentials.json`, `secrets/`\n  \
             and others the user chose) do not exist here and cannot be created. If the\n  \
@@ -151,6 +162,7 @@ mod tests {
     fn the_text_matches_the_run() {
         let plain = text(&Facts {
             repo: Some("site"),
+            persisted: None,
             repos: &[],
             folder: "/workspace/site",
             internet: false,
@@ -167,6 +179,7 @@ mod tests {
         assert!(plain.contains("never stage"));
         let full = text(&Facts {
             repo: Some("site"),
+            persisted: None,
             repos: &[],
             folder: "/workspace/site",
             internet: false,
@@ -181,6 +194,7 @@ mod tests {
         assert!(!full.contains("installed globally"));
         let scratch = text(&Facts {
             repo: None,
+            persisted: None,
             repos: &[],
             folder: "/workspace",
             internet: true,
@@ -190,9 +204,28 @@ mod tests {
         });
         assert!(scratch.contains("scratch space") && scratch.contains("through a proxy") && !scratch.contains("Git"));
         assert!(!scratch.contains("never stage"));
+        assert!(scratch.contains("Unless the user said\n  it is kept, it is thrown away"));
+        let persisted = text(&Facts {
+            repo: None,
+            persisted: Some("notes"),
+            repos: &[],
+            folder: "/workspace",
+            internet: false,
+            github: None,
+            tasks: false,
+            tools: &[],
+        });
+        assert!(
+            persisted.contains("`/workspace` is the user's folder `notes`, live, not a git repo")
+                && persisted.contains("What\n  you write here is kept.")
+        );
+        assert!(
+            !persisted.contains("scratch space") && !persisted.contains("never stage") && !persisted.contains("Git")
+        );
         let repos = ["api".to_string(), "web".to_string()];
         let org = text(&Facts {
             repo: Some("acme"),
+            persisted: None,
             repos: &repos,
             folder: "/workspace/acme",
             internet: false,

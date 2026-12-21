@@ -789,6 +789,8 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if harness.instructions.is_some() {
         let facts = briefing::Facts {
             repo: (!opts.scratch).then(|| root.file_name().and_then(|name| name.to_str()).unwrap_or("")),
+            persisted: (opts.scratch && opts.persist.is_some())
+                .then(|| root.file_name().and_then(|name| name.to_str()).unwrap_or("")),
             repos: &org_repos,
             folder: &folder,
             internet: opts.internet,
