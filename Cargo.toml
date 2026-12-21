@@ -1,6 +1,6 @@
 [package]
 name = "playpen"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Run a coding agent in a locked-down container on the current git repo"
 license = "MIT"
