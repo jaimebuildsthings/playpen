@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds pen for Apple silicon and Intel Macs and packs each build for the
-# Homebrew formula: .github/scripts/package OUT_DIR
+# Builds pen for Apple silicon Macs and packs it for the Homebrew formula:
+# .github/scripts/package OUT_DIR
 #
 # Runs on a Mac, in a clean checkout, from its top folder. Writes
-# OUT_DIR/pen-<version>-<target>.tar.gz for each target, where <version> is the
+# OUT_DIR/pen-<version>-<target>.tar.gz for each target the formula names, where <version> is the
 # one Cargo.toml declares. Each holds one folder, pen-<version>-<target>/, with
 # what the formula installs from it:
 #
@@ -13,7 +13,8 @@
 #   gateway/ file-fence/
 #   LICENSE README.md      Homebrew puts these in the prefix by itself
 #
-# Then it lays the Apple silicon build out as Homebrew does and runs it.
+# Then it lays the build out as Homebrew does and runs it. Intel Macs build
+# from source, so there is no Intel build.
 
 set -euo pipefail
 
@@ -49,7 +50,6 @@ main() {
   check "pen --version" "pen ${version}" "$("${prefix}/bin/pen" --version)"
   help="$("${prefix}/bin/pen" --help)"
   check "pen --help" "Usage: pen" "$(grep -o 'Usage: pen' <<<"${help}" | sort -u)"
-  check "the Intel build" x86_64 "$(lipo -archs "${stage}/pen-${version}-x86_64-apple-darwin/pen")"
   ls -l "${out}"
 }
 

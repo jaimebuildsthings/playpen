@@ -48,9 +48,9 @@ brew install pen                             # the latest release
 brew install --HEAD pen                      # or the main branch
 ```
 
-A release installs a prebuilt binary, for Apple silicon or Intel, from the
-GitHub release. `--HEAD` builds from source, and has Homebrew fetch Rust for
-it. Homebrew puts `pen`'s harness and provider files in
+On Apple silicon a release installs a prebuilt binary from the GitHub
+release. Intel Macs, and `--HEAD`, build from source, and Homebrew fetches
+Rust for that. Homebrew puts `pen`'s harness and provider files in
 `$(brew --prefix)/share/playpen`.
 
 Or build it from a checkout:

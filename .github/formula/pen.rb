@@ -6,17 +6,19 @@ class Pen < Formula
   homepage "https://github.com/jaimebuildsthings/playpen"
   license "MIT"
 
-  # A build of the tagged commit for each kind of Mac, which the release job
-  # attaches to the release before it writes this file. The url goes in a
-  # stable block: brew style allows no url in a top-level on_arm.
+  # Apple silicon installs a build of the tagged commit, which the release job
+  # attaches to the release before it writes this file. Intel builds that
+  # commit from source. The url goes in a stable block: brew style allows no
+  # url in a top-level on_arm.
   stable do
     on_arm do
       url "https://github.com/jaimebuildsthings/playpen/releases/download/{{tag}}/pen-{{version}}-aarch64-apple-darwin.tar.gz"
       sha256 "{{sha256_aarch64}}"
     end
     on_intel do
-      url "https://github.com/jaimebuildsthings/playpen/releases/download/{{tag}}/pen-{{version}}-x86_64-apple-darwin.tar.gz"
-      sha256 "{{sha256_x86_64}}"
+      url "https://github.com/jaimebuildsthings/playpen.git",
+          tag:      "{{tag}}",
+          revision: "{{revision}}"
     end
   end
 
@@ -28,9 +30,13 @@ class Pen < Formula
 
   depends_on :macos
 
+  on_intel do
+    depends_on "rust" => :build
+  end
+
   def install
-    # A release is a prebuilt binary; only --HEAD builds from source.
-    if build.head?
+    # On Apple silicon a release is a prebuilt binary.
+    if build.head? || Hardware::CPU.intel?
       system "cargo", "install", *std_cargo_args
     else
       bin.install "pen"
