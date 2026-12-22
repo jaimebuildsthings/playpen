@@ -40,7 +40,7 @@ set -euo pipefail
 TAP_REMOTE="${TAP_REMOTE:-git@github.com:jaimebuildsthings/homebrew-playpen.git}"
 TEMPLATE=".github/formula/pen.rb"
 # What .github/scripts/package builds; the formula has a sha256 for each.
-TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+TARGETS=(aarch64-apple-darwin)
 WORK="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 # The host key that GitHub publishes, so that the push cannot go to another host
 GITHUB_HOST_KEY="github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"

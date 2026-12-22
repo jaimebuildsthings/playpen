@@ -54,9 +54,9 @@ privately, as `SECURITY.md` says, not in a pull request.
 ## Releases
 
 On a push to `main`, the `binaries` job of the tests workflow builds `pen` for
-Apple silicon and Intel Macs with `.github/scripts/package`, which packs each
-build with the files the formula installs. Once every test passes, the
-`release` job (`.github/scripts/release`) tags the release, publishes it with
-those builds attached, and only then writes `.github/formula/pen.rb` to the
-tap, with the sha256 of each build. Change the formula there, not in the tap.
+Apple silicon Macs with `.github/scripts/package`, which packs it with the
+files the formula installs; Intel Macs build the tagged commit from source.
+Once every test passes, the `release` job (`.github/scripts/release`) tags the
+release, publishes it with the build attached, and only then writes
+`.github/formula/pen.rb` to the tap, with the sha256 of the build. Change the formula there, not in the tap.
 `brew install --HEAD pen` still builds from source.

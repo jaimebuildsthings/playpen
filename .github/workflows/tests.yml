@@ -115,7 +115,7 @@ jobs:
               commit -m 'Update the coverage badge'
           git push --force origin badges
 
-  # Builds pen for Apple silicon and Intel Macs, packed for the formula. See
+  # Builds pen for Apple silicon Macs, packed for the formula. See
   # .github/scripts/package. It builds on every push to main, release or not,
   # because the release job decides whether there is one; macOS runners cost
   # nothing on a public repo. The release job attaches these to the release.
