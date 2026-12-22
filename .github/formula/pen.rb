@@ -1,19 +1,40 @@
 # This file is written by the release job of jaimebuildsthings/playpen from
 # .github/formula/pen.rb there. Change it there, not in the tap.
+# release: {{tag}} {{revision}}
 class Pen < Formula
   desc "Run a coding agent in a locked-down container on a git repo"
   homepage "https://github.com/jaimebuildsthings/playpen"
-  url "https://github.com/jaimebuildsthings/playpen.git",
-      tag:      "{{tag}}",
-      revision: "{{revision}}"
   license "MIT"
-  head "https://github.com/jaimebuildsthings/playpen.git", branch: "main"
 
-  depends_on "rust" => :build
+  # A build of the tagged commit for each kind of Mac, which the release job
+  # attaches to the release before it writes this file. The url goes in a
+  # stable block: brew style allows no url in a top-level on_arm.
+  stable do
+    on_arm do
+      url "https://github.com/jaimebuildsthings/playpen/releases/download/{{tag}}/pen-{{version}}-aarch64-apple-darwin.tar.gz"
+      sha256 "{{sha256_aarch64}}"
+    end
+    on_intel do
+      url "https://github.com/jaimebuildsthings/playpen/releases/download/{{tag}}/pen-{{version}}-x86_64-apple-darwin.tar.gz"
+      sha256 "{{sha256_x86_64}}"
+    end
+  end
+
+  head do
+    url "https://github.com/jaimebuildsthings/playpen.git", branch: "main"
+
+    depends_on "rust" => :build
+  end
+
   depends_on :macos
 
   def install
-    system "cargo", "install", *std_cargo_args
+    # A release is a prebuilt binary; only --HEAD builds from source.
+    if build.head?
+      system "cargo", "install", *std_cargo_args
+    else
+      bin.install "pen"
+    end
     # pen finds these at <prefix>/share/playpen, next to its binary.
     (share/"playpen").install "providers.toml", "harnesses", "base", "gateway", "file-fence"
   end

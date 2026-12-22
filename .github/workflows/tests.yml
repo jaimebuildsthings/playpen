@@ -85,7 +85,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Shellcheck
-        run: shellcheck -x .github/scripts/release .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
+        run: shellcheck -x .github/scripts/release .github/scripts/package .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
       - name: Test
         run: .github/scripts/test
 
@@ -115,15 +115,41 @@ jobs:
               commit -m 'Update the coverage badge'
           git push --force origin badges
 
-  # Tags a release when the merged commits call for one, and updates the
-  # formula in the tap. See .github/scripts/release. It is a job of this
-  # workflow, not a workflow of its own, so that it releases exactly the commit
-  # that passed every test, and runs only on a push to main. No third-party
-  # actions: only gh and git, which the runner already has.
+  # Builds pen for Apple silicon and Intel Macs, packed for the formula. See
+  # .github/scripts/package. It builds on every push to main, release or not,
+  # because the release job decides whether there is one; macOS runners cost
+  # nothing on a public repo. The release job attaches these to the release.
+  binaries:
+    name: macOS binaries
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and pack
+        run: .github/scripts/package "$RUNNER_TEMP/binaries"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: ${{ runner.temp }}/binaries/*.tar.gz
+          if-no-files-found: error
+          # Gzipped already
+          compression-level: 0
+
+  # Tags a release when the merged commits call for one, attaches the macOS
+  # binaries to it, and updates the formula in the tap. See
+  # .github/scripts/release. It is a job of this workflow, not a workflow of
+  # its own, so that it releases exactly the commit that passed every test, and
+  # runs only on a push to main. No third-party actions: GitHub's own to fetch
+  # the binaries, then only gh and git, which the runner already has.
   release:
     name: release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [unit, container, scripts]
+    needs: [unit, container, scripts, binaries]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -134,11 +160,17 @@ jobs:
     # A workflow that someone pushes on another branch cannot read it.
     environment: release
     steps:
+      - name: Fetch the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: ${{ runner.temp }}/binaries
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           # Write access to jaimebuildsthings/homebrew-playpen and nothing else
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+          ASSETS: ${{ runner.temp }}/binaries
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/release?ref=${GITHUB_SHA}" \
             -H "Accept: application/vnd.github.raw" > "${RUNNER_TEMP}/release"
