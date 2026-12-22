@@ -112,6 +112,7 @@ unset -f gh
 # signing or hook of the machine's takes part.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 calls="${scratch}/calls"
+# shellcheck disable=SC2329 # main calls it
 gh() {
   local arg pattern="" into=""
   echo "$*" >>"${calls}"
