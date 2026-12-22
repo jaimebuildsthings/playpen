@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Tests the parts of the release and lint-commits scripts that need no network:
-# how commit subjects pick a version, and how the formula and Cargo.toml are
-# read. Run from anywhere: .github/scripts/test
+# Tests the release and lint-commits scripts without the network: how commit
+# subjects pick a version, how the formula and Cargo.toml are read and written,
+# and a whole release against a stand-in for gh and a tap in a local folder.
+# Run from anywhere: .github/scripts/test
 
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/release
 source "${here}/release"
+# Both scripts have a main; keep the release one as release_main.
+eval "release_$(declare -f main)"
 # shellcheck source=.github/scripts/lint-commits
 source "${here}/lint-commits"
 
@@ -36,10 +39,34 @@ check "minor resets patch" 1.5.0 "$(next_version 1.4.2 minor)"
 check "patch" 1.4.3 "$(next_version 1.4.2 patch)"
 check "no bump is an error" error "$(next_version 1.4.2 none || echo error)"
 
-# installed_by: the rendered template is read back as the release it installs
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX")"
+trap 'rm -rf "${scratch}"' EXIT
+
+# render_formula: every placeholder is filled, each binary with its own sha256
 sha=0123456789abcdef0123456789abcdef01234567
-rendered="$(sed -e "s/{{tag}}/v1.2.3/" -e "s/{{revision}}/${sha}/" "${here}/../formula/pen.rb")"
+mkdir "${scratch}/assets"
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  echo "${target}" >"${scratch}/assets/pen-1.2.3-${target}.tar.gz"
+done
+arm_sum="$(sha256_of "${scratch}/assets/pen-1.2.3-aarch64-apple-darwin.tar.gz")"
+intel_sum="$(sha256_of "${scratch}/assets/pen-1.2.3-x86_64-apple-darwin.tar.gz")"
+rendered="$(render_formula 1.2.3 "${sha}" "${scratch}/assets" <"${here}/../formula/pen.rb")"
+check "no placeholder is left" "" "$(grep -o '{{[a-z0-9_]*}}' <<<"${rendered}" || true)"
+check "the binaries are of the tag" \
+  "https://github.com/jaimebuildsthings/playpen/releases/download/v1.2.3/pen-1.2.3-aarch64-apple-darwin.tar.gz
+https://github.com/jaimebuildsthings/playpen/releases/download/v1.2.3/pen-1.2.3-x86_64-apple-darwin.tar.gz" \
+  "$(sed -nE 's/^ *url "(https:[^"]*releases[^"]*)"$/\1/p' <<<"${rendered}")"
+check "each binary has its sha256" "${arm_sum} ${intel_sum}" \
+  "$(sed -nE 's/^ *sha256 "([0-9a-f]{64})"$/\1/p' <<<"${rendered}" | paste -sd ' ' -)"
+
+# installed_by: the rendered template is read back as the release it installs
 check "the rendered template names its release" "1.2.3 ${sha}" "$(installed_by <<<"${rendered}")"
+check "a formula that built from source names its release" "1.1.0 ${sha}" \
+  "$(installed_by <<<"  url \"https://github.com/jaimebuildsthings/playpen.git\",
+      tag:      \"v1.1.0\",
+      revision: \"${sha}\"")"
+check "a release comment in another form is an error" error \
+  "$(installed_by <<<"# release: 1.2.3 ${sha}" || echo error)"
 check "a tarball formula names no release yet" "" "$(installed_by <<<'  url "https://example.com/v0.1.0.tar.gz"')"
 check "a tag without a revision is an error" error \
   "$(installed_by <<<'      tag:      "v1.2.3",' || echo error)"
@@ -78,6 +105,118 @@ gh() { echo '{"message":"Not Found","documentation_url":"https://docs.github.com
 check "a missing tag points at no commit" "" "$(tag_commit repos/o/r v1.0.0)"
 gh() { [[ "$2" == */git/ref/tags/* ]] && echo "commit abc123"; }
 check "a lightweight tag points at its commit" abc123 "$(tag_commit repos/o/r v1.0.0)"
+unset -f gh
+
+# main: a whole release, with gh answering from files in ${scratch}/github and
+# the tap a git repo in ${scratch}/tap.git. Its own git config, so that no
+# signing or hook of the machine's takes part.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+calls="${scratch}/calls"
+# shellcheck disable=SC2329 # main calls it
+gh() {
+  local arg pattern="" into=""
+  echo "$*" >>"${calls}"
+  case "$*" in
+    "api repos/o/r/compare/"*--paginate*) echo "feat: ship binaries" ;;
+    "api repos/o/r/compare/"*) echo ahead ;;
+    "api repos/o/r/git/ref/tags/"*)
+      if [[ -f "${scratch}/github/tagged" ]]; then
+        echo "commit $(cat "${scratch}/github/tagged")"
+      else
+        echo '{"message":"Not Found"}'
+        return 1
+      fi
+      ;;
+    "api repos/o/r/contents/Cargo.toml?ref="*) printf '[package]\nversion = "1.2.0"\n' ;;
+    "api repos/o/r/contents/.github/formula/pen.rb?ref="*) cat "${here}/../formula/pen.rb" ;;
+    "release create "* | "release upload "*)
+      for arg; do if [[ -f "${arg}" ]]; then cp "${arg}" "${scratch}/github/assets/"; fi; done
+      ;;
+    "release view "*) (cd "${scratch}/github/assets" && printf '%s\n' *) ;;
+    "release download "*)
+      while (($#)); do
+        case "$1" in
+          --pattern) pattern="$2" ;;
+          --dir) into="$2" ;;
+        esac
+        shift
+      done
+      cp "${scratch}/github/assets/${pattern}" "${into}/"
+      ;;
+    *)
+      echo "unexpected: gh $*" >&2
+      return 1
+      ;;
+  esac
+}
+old="0000000000000000000000000000000000000001"
+new="0000000000000000000000000000000000000002"
+# setup ASSET... puts the tap at v1.1.0 with nothing released since, and gives
+# this run the binaries named
+setup() {
+  local name
+  rm -rf "${scratch}/tap.git" "${scratch}/seed" "${scratch}/github" "${scratch}/run" "${calls}"
+  mkdir -p "${scratch}/seed/Formula" "${scratch}/github/assets" "${scratch}/run"
+  printf '  url "x.git",\n      tag:      "v1.1.0",\n      revision: "%s"\n' "${old}" \
+    >"${scratch}/seed/Formula/pen.rb"
+  git init --quiet --bare --initial-branch=main "${scratch}/tap.git"
+  git -C "${scratch}/seed" init --quiet --initial-branch=main
+  git -C "${scratch}/seed" add Formula/pen.rb
+  git -C "${scratch}/seed" -c user.name=t -c user.email=t@t commit --quiet -m seed
+  git -C "${scratch}/seed" push --quiet "${scratch}/tap.git" main
+  for name in "$@"; do echo "${name}" >"${scratch}/run/${name}"; done
+}
+# release runs a release of ${new} and prints its exit status
+release() {
+  local status
+  set +e
+  (
+    set -e
+    GITHUB_REPOSITORY=o/r GITHUB_SHA="${new}" GITHUB_REF=refs/heads/main \
+      TAP_REMOTE="${scratch}/tap.git" ASSETS="${scratch}/run" RUNNER_TEMP="${scratch}" release_main
+  ) >"${scratch}/out" 2>&1
+  status=$?
+  set -e
+  echo "${status}"
+}
+tap_formula() { git --git-dir="${scratch}/tap.git" show main:Formula/pen.rb; }
+tap_sha256() { tap_formula | sed -nE 's/^ *sha256 "([0-9a-f]{64})"$/\1/p' | paste -sd ' ' -; }
+both=(pen-1.2.0-aarch64-apple-darwin.tar.gz pen-1.2.0-x86_64-apple-darwin.tar.gz)
+
+setup "${both[@]}"
+check "a release succeeds" 0 "$(release)"
+check "it attaches both binaries" "${both[*]}" "$(cd "${scratch}/github/assets" && echo *)"
+check "it attaches them as it publishes" \
+  "release create v1.2.0 --repo o/r --target ${new} --title v1.2.0 --generate-notes ${scratch}/run/${both[0]} ${scratch}/run/${both[1]}" \
+  "$(grep '^release create' "${calls}")"
+check "the tap installs the new release" "1.2.0 ${new}" "$(tap_formula | installed_by)"
+check "the tap has the sha256 of the published binaries" \
+  "$(sha256_of "${scratch}/github/assets/${both[0]}") $(sha256_of "${scratch}/github/assets/${both[1]}")" \
+  "$(tap_sha256)"
+
+setup "${both[0]}"
+check "a release without its binaries fails" 1 "$(release)"
+check "and leaves the tap as it was" "1.1.0 ${old}" "$(tap_formula | installed_by)"
+
+# A run that tagged this commit, with one binary, and failed before the tap:
+# the rerun attaches the other, and makes no second release.
+setup "${both[@]}"
+echo "${new}" >"${scratch}/github/tagged"
+echo "uploaded before" >"${scratch}/github/assets/${both[0]}"
+check "a rerun succeeds" 0 "$(release)"
+check "a rerun makes no release" "" "$(grep '^release create' "${calls}" || true)"
+check "a rerun uploads only the missing binary" "release upload v1.2.0 --repo o/r ${scratch}/run/${both[1]}" \
+  "$(grep '^release upload' "${calls}")"
+check "a rerun keeps the binary already published" \
+  "$(sha256_of "${scratch}/github/assets/${both[0]}") $(sha256_of "${scratch}/run/${both[1]}")" \
+  "$(tap_sha256)"
+
+# The same, but the tag is on an earlier commit than the one this run built
+setup "${both[@]}"
+echo 0000000000000000000000000000000000000003 >"${scratch}/github/tagged"
+echo "uploaded before" >"${scratch}/github/assets/${both[0]}"
+check "a rerun cannot attach binaries of another commit" 1 "$(release)"
+check "and leaves the tap as it was" "1.1.0 ${old}" "$(tap_formula | installed_by)"
 unset -f gh
 
 if ((failures)); then

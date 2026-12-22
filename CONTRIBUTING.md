@@ -50,3 +50,13 @@ version differs from Cargo.toml's fails and names the version to set there.
 
 A change in behavior needs tests that cover it. Report security problems
 privately, as `SECURITY.md` says, not in a pull request.
+
+## Releases
+
+On a push to `main`, the `binaries` job of the tests workflow builds `pen` for
+Apple silicon and Intel Macs with `.github/scripts/package`, which packs each
+build with the files the formula installs. Once every test passes, the
+`release` job (`.github/scripts/release`) tags the release, publishes it with
+those builds attached, and only then writes `.github/formula/pen.rb` to the
+tap, with the sha256 of each build. Change the formula there, not in the tap.
+`brew install --HEAD pen` still builds from source.

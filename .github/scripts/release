@@ -14,9 +14,13 @@
 #    "pen --version" tells the truth. When it does not, the run fails and says
 #    which version to set: set it in a pull request, and its merge releases.
 #    This job never pushes to main.
-# 4. Tags the commit, publishes the release and makes the formula in the tap
-#    install it. The formula is written from .github/formula/pen.rb as it is in
-#    the released commit, so its install steps fit the source.
+# 4. Tags the commit and publishes the release, with the macOS binaries that
+#    the binaries job built from it (.github/scripts/package) attached.
+# 5. Downloads those binaries back from the release and makes the formula in
+#    the tap install them, with their sha256. The formula is written from
+#    .github/formula/pen.rb as it is in the released commit, so its install
+#    steps fit what the binaries hold. It is pushed last, so that it only ever
+#    names files that the release already has.
 #
 # The first release: while the formula in the tap names no tag and revision
 # (the formula from before this workflow, which pointed at a tarball), there is
@@ -24,16 +28,19 @@
 # declares, whatever the commits say. After that the tap always names one.
 #
 # It refuses to run for anything but main. When a run tagged a release and then
-# failed, re-running the failed job finishes it.
+# failed, re-running the failed job finishes it: it attaches the binaries the
+# release lacks, when the tag is on the commit this run tested.
 #
 # Needs GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF, a gh that is signed in and
-# may write contents, and in TAP_DEPLOY_KEY the private half of a deploy key of
-# the tap.
+# may write contents, in TAP_DEPLOY_KEY the private half of a deploy key of the
+# tap, and in ASSETS the folder that holds the binaries of GITHUB_SHA.
 
 set -euo pipefail
 
 TAP_REMOTE="${TAP_REMOTE:-git@github.com:jaimebuildsthings/homebrew-playpen.git}"
 TEMPLATE=".github/formula/pen.rb"
+# What .github/scripts/package builds; the formula has a sha256 for each.
+TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 WORK="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 # The host key that GitHub publishes, so that the push cannot go to another host
 GITHUB_HOST_KEY="github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -82,10 +89,19 @@ next_version() {
 
 # Reads a formula and prints the version and the commit it installs, as
 # "1.0.0 <sha>", or nothing when it names neither. Fails when it names only
-# one, or names them in a form this cannot read.
+# one, or names them in a form this cannot read. A formula that installs
+# binaries names them in a comment, "# release: v1.0.0 <sha>"; one that built
+# from source (up to v1.1.0) in the tag and revision of its url.
 installed_by() {
-  local text version revision
+  local text version revision release
   text="$(cat)"
+  release="$(sed -nE 's/^# release: v([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-f]{40})$/\1 \2/p' <<<"${text}" | head -n 1)"
+  if [[ -n "${release}" ]]; then
+    echo "${release}"
+    return
+  elif grep -q '^# release:' <<<"${text}"; then
+    return 1
+  fi
   version="$(sed -nE 's/^ *tag: *"v([0-9]+\.[0-9]+\.[0-9]+)",?$/\1/p' <<<"${text}" | head -n 1)"
   revision="$(sed -nE 's/^ *revision: *"([0-9a-f]{40})"$/\1/p' <<<"${text}" | head -n 1)"
   if [[ -n "${version}" && -n "${revision}" ]]; then
@@ -132,6 +148,31 @@ tag_commit() {
 # behind or diverged.
 relation() { gh api "$1/compare/$2...$3" --jq .status; }
 
+# Prints the sha256 of a file, on Linux or macOS.
+sha256_of() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  else
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  fi
+}
+
+# asset_names VERSION prints the file name of each binary of a release.
+asset_names() {
+  local target
+  for target in "${TARGETS[@]}"; do echo "pen-$1-${target}.tar.gz"; done
+}
+
+# render_formula VERSION REVISION DIR reads the template and writes the formula
+# of that release, with the sha256 of each binary in DIR.
+render_formula() {
+  local target script=(-e "s/{{tag}}/v$1/g" -e "s/{{version}}/$1/g" -e "s/{{revision}}/$2/g")
+  for target in "${TARGETS[@]}"; do
+    script+=(-e "s/{{sha256_${target%%-*}}}/$(sha256_of "$3/pen-$1-${target}.tar.gz")/g")
+  done
+  sed "${script[@]}"
+}
+
 file_at() { gh api "$1/contents/$2?ref=$3" -H "Accept: application/vnd.github.raw"; }
 
 # check_cargo_version API COMMIT VERSION fails, saying what to do, when
@@ -148,8 +189,9 @@ check_cargo_version() {
 }
 
 main() {
-  local api="repos/${GITHUB_REPOSITORY:?}" sha="${GITHUB_SHA:?}"
+  local api="repos/${GITHUB_REPOSITORY:?}" sha="${GITHUB_SHA:?}" assets="${ASSETS:?}"
   local dir formula installed current="" base="" status commits bump next released template
+  local name have published local_assets=()
 
   if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
     echo "release: only main is released, not ${GITHUB_REF:-an unknown ref}" >&2
@@ -192,8 +234,11 @@ main() {
   released="$(tag_commit "${api}" "v${next}")"
   if [[ -z "${released}" ]]; then
     check_cargo_version "${api}" "${sha}" "${next}"
+    while IFS= read -r name; do local_assets+=("${assets}/${name}"); done < <(asset_names "${next}")
+    # gh makes a draft, uploads the files to it, and only then publishes it,
+    # which makes the tag. When an upload fails, the draft stays: delete it.
     gh release create "v${next}" --repo "${GITHUB_REPOSITORY}" --target "${sha}" \
-      --title "v${next}" --generate-notes
+      --title "v${next}" --generate-notes "${local_assets[@]}"
     echo "release: published v${next}"
     released="${sha}"
   else
@@ -209,10 +254,26 @@ main() {
     fi
     check_cargo_version "${api}" "${released}" "${next}"
     echo "release: v${next} was tagged before; updating the tap for it"
+    # A release has its binaries unless one was made by hand. This run's
+    # binaries are of its own commit, so they only stand in for that one.
+    have="$(gh release view "v${next}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+    while IFS= read -r name; do
+      if grep -qxF "${name}" <<<"${have}"; then continue; fi
+      if [[ "${released}" != "${sha}" ]]; then
+        echo "release: v${next} lacks ${name}, and this run built ${sha}, not ${released}; attach it by hand" >&2
+        return 1
+      fi
+      gh release upload "v${next}" --repo "${GITHUB_REPOSITORY}" "${assets}/${name}"
+    done < <(asset_names "${next}")
   fi
 
+  # The formula's sha256 are those of the files the release serves.
+  published="$(mktemp -d "${WORK}/assets.XXXXXX")"
+  while IFS= read -r name; do
+    gh release download "v${next}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "${published}"
+  done < <(asset_names "${next}")
   template="$(file_at "${api}" "${TEMPLATE}" "${released}")"
-  sed -e "s/{{tag}}/v${next}/" -e "s/{{revision}}/${released}/" <<<"${template}" >"${formula}"
+  render_formula "${next}" "${released}" "${published}" <<<"${template}" >"${formula}"
   git -C "${dir}" -c user.name="github-actions[bot]" \
     -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
     commit --quiet -m "pen ${next}" Formula/pen.rb

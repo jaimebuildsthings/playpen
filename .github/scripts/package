@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds pen for Apple silicon and Intel Macs and packs each build for the
+# Homebrew formula: .github/scripts/package OUT_DIR
+#
+# Runs on a Mac, in a clean checkout, from its top folder. Writes
+# OUT_DIR/pen-<version>-<target>.tar.gz for each target, where <version> is the
+# one Cargo.toml declares. Each holds one folder, pen-<version>-<target>/, with
+# what the formula installs from it:
+#
+#   pen                    the binary, for bin/
+#   providers.toml         these, as git has them, for share/playpen/,
+#   harnesses/ base/       where pen finds them next to its binary
+#   gateway/ file-fence/
+#   LICENSE README.md      Homebrew puts these in the prefix by itself
+#
+# Then it lays the Apple silicon build out as Homebrew does and runs it.
+
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# For TARGETS, the builds the formula names, and cargo_version
+# shellcheck source=.github/scripts/release
+source "${here}/release"
+
+# What the formula puts in share/playpen
+SHARED=(providers.toml harnesses base gateway file-fence)
+
+main() {
+  local out="${1:?usage: package OUT_DIR}" version target name stage prefix help
+  version="$(cargo_version <Cargo.toml)"
+  mkdir -p "${out}"
+  stage="$(mktemp -d "${WORK}/stage.XXXXXX")"
+  for target in "${TARGETS[@]}"; do
+    rustup target add "${target}"
+    cargo build --locked --release --target "${target}"
+    name="pen-${version}-${target}"
+    git archive --prefix="${name}/" HEAD "${SHARED[@]}" LICENSE README.md | tar -x -C "${stage}"
+    cp "target/${target}/release/pen" "${stage}/${name}/pen"
+    tar -czf "${out}/${name}.tar.gz" -C "${stage}" "${name}"
+  done
+
+  prefix="$(mktemp -d "${WORK}/prefix.XXXXXX")"
+  tar -xzf "${out}/pen-${version}-aarch64-apple-darwin.tar.gz" -C "${stage}"
+  mkdir -p "${prefix}/bin" "${prefix}/share/playpen"
+  cp "${stage}/pen-${version}-aarch64-apple-darwin/pen" "${prefix}/bin/"
+  for name in "${SHARED[@]}"; do
+    cp -R "${stage}/pen-${version}-aarch64-apple-darwin/${name}" "${prefix}/share/playpen/"
+  done
+  check "pen --version" "pen ${version}" "$("${prefix}/bin/pen" --version)"
+  help="$("${prefix}/bin/pen" --help)"
+  check "pen --help" "Usage: pen" "$(grep -o 'Usage: pen' <<<"${help}" | sort -u)"
+  check "the Intel build" x86_64 "$(lipo -archs "${stage}/pen-${version}-x86_64-apple-darwin/pen")"
+  ls -l "${out}"
+}
+
+# check WHAT EXPECTED ACTUAL
+check() {
+  if [[ "$2" != "$3" ]]; then
+    printf 'package: %s printed %q, not %q\n' "$1" "$3" "$2" >&2
+    exit 1
+  fi
+}
+
+main "$@"

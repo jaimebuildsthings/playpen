@@ -15,7 +15,7 @@
 Always:
 
 - macOS, with git
-- Rust, to build `pen` (Homebrew fetches it for you)
+- Rust, only to build `pen` from source (for `--HEAD`, Homebrew fetches it)
 - Podman, with a machine of its own (below)
 - a model: Ollama (the default), llama.cpp's `llama-server`, or a cloud key
 
@@ -39,7 +39,7 @@ podman machine init playpen --memory 8192 --volume $HOME/Code:$HOME/Code
 podman machine start playpen
 ```
 
-Then install `pen` with Homebrew, which builds it from source:
+Then install `pen` with Homebrew:
 
 ```sh
 brew tap jaimebuildsthings/playpen
@@ -48,7 +48,9 @@ brew install pen                             # the latest release
 brew install --HEAD pen                      # or the main branch
 ```
 
-Homebrew puts `pen`'s harness and provider files in
+A release installs a prebuilt binary, for Apple silicon or Intel, from the
+GitHub release. `--HEAD` builds from source, and has Homebrew fetch Rust for
+it. Homebrew puts `pen`'s harness and provider files in
 `$(brew --prefix)/share/playpen`.
 
 Or build it from a checkout:
