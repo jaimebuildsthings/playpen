@@ -2,6 +2,7 @@
 # Tests the release and lint-commits scripts without the network: how commit
 # subjects pick a version, how the formula and Cargo.toml are read and written,
 # and a whole release against a stand-in for gh and a tap in a local folder.
+# Then the agent's `pen-image`, against a stand-in for curl.
 # Run from anywhere: .github/scripts/test
 
 set -euo pipefail
@@ -221,6 +222,77 @@ echo 0000000000000000000000000000000000000003 >"${scratch}/github/tagged"
 check "a rerun cannot attach binaries of another commit" 1 "$(release)"
 check "and leaves the tap as it was" "1.1.0 ${old}" "$(tap_formula | installed_by)"
 unset -f gh
+
+# pen-image: what it asks the image server, and what it does with the answer.
+images="${scratch}/images"
+mkdir -p "${images}/bin" "${images}/work"
+cat >"${images}/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+# Writes down its arguments and the JSON it was given, then answers with
+# REPLY_STATUS and the content of the file REPLY.
+printf '%s\n' "$@" >"${CURL_CALLS}"
+out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --data-binary) cp "${2#@}" "${CURL_CALLS}.request"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "${REPLY}" "${out}"
+printf '%s' "${REPLY_STATUS}"
+CURL
+chmod +x "${images}/bin/curl"
+# pen_image STATUS REPLY ARGS...: run it in the work folder, with the server
+# at images_url answering STATUS and REPLY. Prints its exit status.
+pen_image() {
+  local status="$1" reply="$2" code
+  shift 2
+  set +e
+  (
+    cd "${images}/work" &&
+      PATH="${images}/bin:${PATH}" PLAYPEN_IMAGES="${images_url}" CURL_CALLS="${images}/calls" \
+        REPLY="${reply}" REPLY_STATUS="${status}" "${here}/../../file-fence/pen-image" "$@"
+  ) >"${images}/out" 2>"${images}/err"
+  code=$?
+  set -e
+  echo "${code}"
+}
+printf '{"created":1,"data":[{"b64_json":"%s"},{"b64_json":"%s"}]}' \
+  "$(printf first | base64)" "$(printf second | base64)" >"${images}/two.json"
+printf '{"created":1,"data":[{"b64_json":"%s"}]}' "$(printf changed | base64)" >"${images}/one.json"
+echo 'playpen gateway: cannot reach sdcpp at http://host.containers.internal:8368 (refused). Is it running?' \
+  >"${images}/down.txt"
+images_url=http://gateway.playpen:8080/v1/images
+
+check "pen-image makes images" 0 "$(pen_image 200 "${images}/two.json" -n 2 -o cat.png 'a "cat" @home')"
+check "it asks for new ones" "${images_url}/generations" "$(tail -n 1 "${images}/calls")"
+check "it sends the prompt as it is" '{"prompt":"a \"cat\" @home","n":2,"output_format":"png"}' \
+  "$(jq -c . "${images}/calls.request")"
+check "it saves each image to a file of its own" "first second" \
+  "$(cat "${images}/work/cat-1.png") $(cat "${images}/work/cat-2.png")"
+check "it names the files" "cat-1.png cat-2.png" "$(paste -sd ' ' - <"${images}/out")"
+
+rm -f "${images}/work/"*
+check "a refusal fails" 1 "$(pen_image 502 "${images}/down.txt" -o dog.png 'a dog')"
+check "and says why" 1 "$(grep -c 'answered 502: playpen gateway: cannot reach sdcpp' "${images}/err")"
+check "and saves nothing" "" "$(ls "${images}/work")"
+
+printf 'png' >"${images}/work/in.png"
+check "pen-image changes an image" 0 "$(pen_image 200 "${images}/one.json" '@/etc/passwd' -i in.png -o out.jpg)"
+check "it sends it to be changed" "${images_url}/edits" "$(tail -n 1 "${images}/calls")"
+check "it sends the prompt as text, not a file to read" "--form-string prompt=@/etc/passwd" \
+  "$(grep -B 1 -x 'prompt=@/etc/passwd' "${images}/calls" | paste -sd ' ' -)"
+check "it sends the image as a file" "-F image[]=@in.png" \
+  "$(grep -B 1 -x 'image\[\]=@in.png' "${images}/calls" | paste -sd ' ' -)"
+check "it asks for the format of the name" 1 "$(grep -cx 'output_format=jpeg' "${images}/calls")"
+check "it saves the one image under the name given" changed "$(cat "${images}/work/out.jpg")"
+
+rm -f "${images}/calls"
+images_url=""
+check "pen-image is off without an image provider" 1 "$(pen_image 200 "${images}/one.json" 'a cat')"
+check "and says how to turn one on" 1 "$(grep -c 'pen --sdcpp' "${images}/err")"
+check "and asks nothing" "" "$(find "${images}" -maxdepth 1 -name calls)"
 
 if ((failures)); then
   echo "${failures} failed"

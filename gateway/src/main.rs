@@ -6,7 +6,8 @@
 //! * port 8080: a reverse proxy to ONE model provider. Only GET, HEAD and
 //!   POST on the provider's allowed API paths are forwarded, one request per
 //!   connection. If the provider needs a key, the gateway adds it here, so
-//!   the key never enters the agent container.
+//!   the key never enters the agent container. A run can add one service
+//!   beside it, such as an image server: its own paths go to it, with no key.
 //! * port 3128: a forward proxy that refuses every destination that is not
 //!   a public IPv4 address. With --internet it serves all of those;
 //!   otherwise only HTTPS to the hosts the run was given (GitHub's, for

@@ -318,7 +318,8 @@ fn check_group(name: &str, providers: &Providers) -> Res<()> {
     let taken = builtin_names()
         .into_iter()
         .chain(harness_names())
-        .chain(providers.providers.keys().cloned());
+        .chain(providers.providers.keys().cloned())
+        .chain(providers.image_providers.keys().cloned());
     if taken.into_iter().any(|taken| taken == name) {
         return Err(fail!(
             "{}: tools.{name}: `--{name}` is already one of pen's flags, commands, harnesses or providers; give the group another name.",

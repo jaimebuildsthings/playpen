@@ -359,6 +359,44 @@ fn a_provider_key_reaches_only_the_gateways_stdin() {
 }
 
 #[test]
+fn the_image_server_is_reachable_only_when_asked_for() {
+    let bench = Bench::new("images");
+    // Whether sd-server is up on this Mac or not: it only changes the summary.
+    let out = bench.pen(&["--openrouter", "--sdcpp"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let (gateway, fill, agent) = bench.started();
+    let config = gateway.unwrap().json();
+    // Its two API paths beside the provider, with no key of its own.
+    assert_eq!(
+        config["service"],
+        serde_json::json!({
+            "name": "sdcpp",
+            "upstream": "http://host.containers.internal:8368",
+            "paths": ["/v1/images/generations", "/v1/images/edits"],
+            "host": "localhost:8368",
+        })
+    );
+    assert_eq!(config["route"]["upstream"], "https://openrouter.ai");
+    assert!(agent
+        .unwrap()
+        .values("--env")
+        .contains(&"PLAYPEN_IMAGES=http://gateway.playpen:8080/v1/images"));
+    assert!(fill.unwrap().stdin.contains("`pen-image -o FILE PROMPT`"));
+
+    let bench = Bench::new("no-images");
+    let out = bench.pen(&["--openrouter"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let (gateway, fill, agent) = bench.started();
+    assert!(gateway.unwrap().json().get("service").is_none());
+    assert!(!agent
+        .unwrap()
+        .values("--env")
+        .iter()
+        .any(|env| env.starts_with("PLAYPEN_IMAGES=")));
+    assert!(!fill.unwrap().stdin.contains("pen-image"));
+}
+
+#[test]
 fn internet_is_on_only_when_asked_for() {
     let bench = Bench::new("internet");
     let out = bench.pen(&["--openrouter", "--internet"]);

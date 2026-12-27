@@ -17,8 +17,38 @@ use std::time::{Duration, Instant};
 pub(crate) struct Providers {
     pub(crate) default: String,
     pub(crate) providers: BTreeMap<String, Provider>,
+    /// Servers that make images, each with a flag that adds it to a run
+    /// beside the model provider.
+    #[serde(default)]
+    pub(crate) image_providers: BTreeMap<String, ImageProvider>,
     #[serde(default)]
     pub(crate) models: Vec<ModelRule>,
+}
+
+/// A server on this Mac that makes images, reached through the gateway with
+/// no key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageProvider {
+    pub(crate) upstream: String,
+    /// What to send as the Host header, if not the upstream's.
+    pub(crate) host: Option<String>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) health: String,
+    pub(crate) health_hint: Option<String>,
+}
+
+impl ImageProvider {
+    /// Whether it answers now, and if not, what to tell the user.
+    pub(crate) fn down(&self) -> Option<String> {
+        if answers(&self.health) {
+            return None;
+        }
+        Some(match &self.health_hint {
+            Some(hint) => hint.trim().to_string(),
+            None => format!("Nothing answered on {}.", self.health),
+        })
+    }
 }
 
 /// What is special about the models whose name contains `match`.
@@ -112,11 +142,34 @@ fn default_input() -> Vec<String> {
 pub(crate) fn load_providers() -> Res<Providers> {
     let path = self_root().join("providers.toml");
     let text = fs::read_to_string(&path).map_err(|e| fail!("Cannot read {}: {e}", path.display()))?;
-    let providers: Providers = toml::from_str(&text).map_err(|e| fail!("{}: {e}", path.display()))?;
+    parse_providers(&text).map_err(|why| fail!("{}: {why}", path.display()))
+}
+
+/// The providers in the text of a providers.toml, if they can be used.
+fn parse_providers(text: &str) -> Result<Providers, String> {
+    let providers: Providers = toml::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(name) = providers
+        .image_providers
+        .keys()
+        .find(|name| providers.providers.contains_key(*name))
+    {
+        return Err(format!(
+            "`{name}` is both a provider and an image provider; each needs a flag of its own."
+        ));
+    }
     match providers.providers.get(&providers.default) {
         Some(p) if !p.cloud => Ok(providers),
-        _ => Err(fail!("{}: `default` must name a non-cloud provider.", path.display())),
+        _ => Err("`default` must name a non-cloud provider.".to_string()),
     }
+}
+
+/// Whether something on this Mac takes a connection at `address`.
+fn answers(address: &str) -> bool {
+    address
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok())
 }
 
 /// Check from this Mac that a local provider is up.
@@ -124,12 +177,7 @@ pub(crate) fn check_health(provider: &Provider) -> Res<()> {
     let Some(address) = &provider.health else {
         return Ok(());
     };
-    let up = address
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut addrs| addrs.next())
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok());
-    if up {
+    if answers(address) {
         return Ok(());
     }
     Err(Fail(match &provider.health_hint {
@@ -450,6 +498,27 @@ mod tests {
             .providers
             .values()
             .all(|p| p.default_model.is_some() || p.models_url.is_some()));
+    }
+
+    #[test]
+    fn an_image_provider_cannot_share_a_providers_name() {
+        let text = |image: &str| {
+            format!(
+                "default = \"local\"\n\
+                 [providers.local]\nupstream = \"http://h:1\"\npaths = [\"/v1/\"]\n\
+                 base_path = \"/v1\"\napi = \"a\"\nthinking = \"t\"\n\
+                 [image_providers.{image}]\nupstream = \"http://h:2\"\n\
+                 paths = [\"/v1/images/generations\"]\nhealth = \"127.0.0.1:2\"\n"
+            )
+        };
+        assert!(parse_providers(&text("sdcpp")).is_ok());
+        let Err(why) = parse_providers(&text("local")) else {
+            panic!("an image provider named like a provider was accepted");
+        };
+        assert!(
+            why.contains("`local` is both a provider and an image provider"),
+            "{why}"
+        );
     }
 
     #[test]

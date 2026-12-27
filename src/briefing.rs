@@ -16,6 +16,8 @@ pub(crate) struct Facts<'a> {
     pub(crate) internet: bool,
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
+    /// Whether `pen-image` can reach an image provider (`--sdcpp`).
+    pub(crate) images: bool,
     pub(crate) tasks: bool,
     /// Extra packages in the image: `tools` and the groups chosen for the run.
     pub(crate) tools: &'a [String],
@@ -120,6 +122,12 @@ pub(crate) fn text(facts: &Facts) -> String {
                     PATH, so run those instead of `npx` or `pip install`.\n";
         }
     }
+    if facts.images {
+        out += "- **Images:** `pen-image -o FILE PROMPT` makes an image with the image model on\n  \
+                the user's Mac and saves it to FILE (`.png`, `.jpg` or `.webp`). `pen-image -h`\n  \
+                shows how to set the size and count, or change an image you have. One image\n  \
+                can take minutes: if your shell tool has a timeout, give it 10 minutes.\n";
+    }
     if facts.tasks {
         out += "\n## Working with other agents\n\n\
                 `pen-task NAME [PROMPT]` opens another agent like you in a pane beside this one,\n\
@@ -167,6 +175,7 @@ mod tests {
             folder: "/workspace/site",
             internet: false,
             github: None,
+            images: false,
             tasks: false,
             tools: &[],
         });
@@ -184,6 +193,7 @@ mod tests {
             folder: "/workspace/site",
             internet: false,
             github: Some("me/site"),
+            images: true,
             tasks: true,
             tools: &["jq".to_string()],
         });
@@ -191,6 +201,7 @@ mod tests {
         assert!(!full.contains("read-only"));
         assert!(full.contains("git/commits") && !plain.contains("git/commits"));
         assert!(full.contains("installed: jq.") && !plain.contains("Tools"));
+        assert!(full.contains("`pen-image -o FILE PROMPT`") && !plain.contains("pen-image"));
         assert!(!full.contains("installed globally"));
         let scratch = text(&Facts {
             repo: None,
@@ -199,6 +210,7 @@ mod tests {
             folder: "/workspace",
             internet: true,
             github: None,
+            images: false,
             tasks: false,
             tools: &[],
         });
@@ -212,6 +224,7 @@ mod tests {
             folder: "/workspace",
             internet: false,
             github: None,
+            images: false,
             tasks: false,
             tools: &[],
         });
@@ -230,6 +243,7 @@ mod tests {
             folder: "/workspace/acme",
             internet: false,
             github: Some("2 repos of acme"),
+            images: false,
             tasks: false,
             tools: &[],
         });

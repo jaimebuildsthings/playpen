@@ -1208,7 +1208,7 @@ fn history_is_kept_per_harness_and_repo() {
 fn container_has_tools_no_host_env_and_cleans_up() {
     let sandbox = Sandbox::new();
     let script = r#"
-for tool in git rg fd jq curl pi; do command -v $tool >/dev/null || echo "MISSING $tool"; done
+for tool in git rg fd jq curl base64 pi pen-image; do command -v $tool >/dev/null || echo "MISSING $tool"; done
 env | grep -q 5150 && echo "LEAK host env"
 [ -e /run/podman ] || [ -n "$SSH_AUTH_SOCK" ] && echo "LEAK socket"
 ls /Users 2>/dev/null | grep -q . && echo "LEAK host home"

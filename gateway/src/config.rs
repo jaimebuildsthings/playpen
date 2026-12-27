@@ -10,6 +10,9 @@ use std::net::{IpAddr, Ipv4Addr};
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) route: Route,
+    /// A second upstream, such as an image server on the user's machine.
+    /// Its paths are matched first: they may lie under the route's.
+    pub(crate) service: Option<Service>,
     pub(crate) key: Option<String>,
     #[serde(default)]
     pub(crate) internet: bool,
@@ -39,6 +42,33 @@ pub(crate) struct Route {
     /// Values the gateway adds to comma-separated request headers, by header.
     #[serde(default)]
     pub(crate) append: BTreeMap<String, String>,
+}
+
+/// An upstream that is forwarded to as it is: it gets no key and no added
+/// headers, so it can't be given the provider's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Service {
+    pub(crate) name: String,
+    pub(crate) upstream: String,
+    pub(crate) paths: Vec<String>,
+    /// host[:port] to send as the Host header instead of the upstream's, for
+    /// a server that takes only some names, such as sd-server, which refuses
+    /// any but `localhost` and IP addresses against DNS rebinding.
+    pub(crate) host: Option<String>,
+}
+
+impl From<Service> for Route {
+    fn from(service: Service) -> Route {
+        Route {
+            name: service.name,
+            upstream: service.upstream,
+            paths: service.paths,
+            auth_header: None,
+            auth_format: None,
+            append: BTreeMap::new(),
+        }
+    }
 }
 
 /// A line on stdin after the config: the token to hand out from now on.
@@ -108,19 +138,40 @@ fn parse_upstream(url: &str) -> Option<Upstream> {
     })
 }
 
-/// Refuse to start on a config that would not filter as intended.
-pub(crate) fn validate(config: &Config) -> Result<Upstream, String> {
-    let route = &config.route;
-    let upstream = parse_upstream(&route.upstream).ok_or("upstream must be scheme://host[:port]")?;
-    if route.paths.is_empty() {
+/// Where an upstream is, if its address and allowed paths are usable.
+fn check_upstream(url: &str, paths: &[String]) -> Result<Upstream, String> {
+    let upstream = parse_upstream(url).ok_or("upstream must be scheme://host[:port]")?;
+    if paths.is_empty() {
         return Err("no allowed paths".to_string());
     }
-    for path in &route.paths {
+    for path in paths {
         let body = path.trim_end_matches('/');
         if body.is_empty() || !path_allowed(body, &[body.to_string()]) {
             return Err(format!("bad allowed path {path:?}"));
         }
     }
+    Ok(upstream)
+}
+
+/// Where the service's upstream is, with the Host header it is sent.
+fn check_service(service: &Service) -> Result<Upstream, String> {
+    let mut upstream = check_upstream(&service.upstream, &service.paths)?;
+    if let Some(host) = &service.host {
+        let named = parse_upstream(&format!("http://{host}")).ok_or("host must be host[:port]")?;
+        upstream.authority = named.authority;
+    }
+    Ok(upstream)
+}
+
+/// Refuse to start on a config that would not filter as intended. Returns
+/// where the route's upstream is, and the service's.
+pub(crate) fn validate(config: &Config) -> Result<(Upstream, Option<Upstream>), String> {
+    let route = &config.route;
+    let upstream = check_upstream(&route.upstream, &route.paths)?;
+    let service = match &config.service {
+        Some(service) => Some(check_service(service).map_err(|e| format!("service: {e}"))?),
+        None => None,
+    };
     let clean = |text: &str| text.bytes().all(|b| (0x20..0x7f).contains(&b));
     match (&route.auth_header, &route.auth_format) {
         (None, None) => {}
@@ -156,7 +207,7 @@ pub(crate) fn validate(config: &Config) -> Result<Upstream, String> {
             return Err(format!("bad appended header {header:?}"));
         }
     }
-    Ok(upstream)
+    Ok((upstream, service))
 }
 
 #[cfg(test)]
@@ -172,6 +223,7 @@ impl Config {
                 auth_format: Some("Bearer {}".to_string()),
                 append: BTreeMap::new(),
             },
+            service: None,
             key: Some("REAL-KEY".to_string()),
             internet,
             clients: None,
@@ -211,6 +263,19 @@ mod tests {
         assert!(serde_json::from_str::<Config>(&bad_host).is_ok_and(|c| validate(&c).is_err()));
         assert!(serde_json::from_str::<TokenUpdate>(r#"{"token":"t"}"#).is_ok());
         assert!(serde_json::from_str::<TokenUpdate>(r#"{"token":"t","key":"k"}"#).is_err());
+        let service = full.replace(
+            r#""key":null"#,
+            r#""service":{"name":"images","upstream":"http://h:2","paths":["/v1/images/generations"]},"key":null"#,
+        );
+        assert!(serde_json::from_str::<Config>(&service).is_ok_and(|c| validate(&c).is_ok()));
+        // A service has nothing to send a key or added headers with.
+        for extra in [r#""auth_header":"Authorization""#, r#""append":{"x":"y"}"#] {
+            let keyed = service.replace(
+                r#""paths":["/v1/images/generations"]"#,
+                &format!(r#""paths":["/v1/images/generations"],{extra}"#),
+            );
+            assert!(serde_json::from_str::<Config>(&keyed).is_err(), "{extra}");
+        }
         let nested = r#"{"route":{"name":"x","upstream":"http://h:1","paths":["/v1/"],"path":"/"},"key":null}"#;
         assert!(serde_json::from_str::<Config>(nested).is_err());
     }
@@ -230,9 +295,47 @@ mod tests {
     }
 
     #[test]
+    fn a_service_is_sent_the_host_it_asks_for() {
+        let mut config = Config::for_test("http://127.0.0.1:1".to_string(), false);
+        config.service = Some(Service {
+            name: "images".to_string(),
+            upstream: "http://host.containers.internal:8368".to_string(),
+            paths: strings(&["/v1/images/generations"]),
+            host: Some("localhost:8368".to_string()),
+        });
+        let (route, service) = validate(&config).unwrap();
+        let service = service.unwrap();
+        assert_eq!(
+            (service.host.as_str(), service.port),
+            ("host.containers.internal", 8368)
+        );
+        assert_eq!(service.authority, "localhost:8368");
+        assert_eq!(route.authority, "127.0.0.1:1");
+        config.service.as_mut().unwrap().host = None;
+        assert_eq!(
+            validate(&config).unwrap().1.unwrap().authority,
+            "host.containers.internal:8368"
+        );
+    }
+
+    #[test]
     fn bad_configs_are_refused() {
         assert!(validate(&Config::for_test("http://127.0.0.1:1".to_string(), false)).is_ok());
-        let broken: [fn(&mut Config); 9] = [
+        fn service(upstream: &str, paths: &[&str]) -> Option<Service> {
+            Some(Service {
+                name: "images".to_string(),
+                upstream: upstream.to_string(),
+                paths: strings(paths),
+                host: None,
+            })
+        }
+        fn named(host: &str) -> Option<Service> {
+            Some(Service {
+                host: Some(host.to_string()),
+                ..service("http://host:1", &["/v1/images/generations"]).unwrap()
+            })
+        }
+        let broken: [fn(&mut Config); 14] = [
             |c| c.route.paths = vec![],
             |c| c.route.paths = strings(&[""]),
             |c| c.route.paths = strings(&["/"]),
@@ -242,6 +345,11 @@ mod tests {
             |c| c.route.auth_format = Some("Bearer".to_string()),
             |c| c.key = None,
             |c| c.key = Some("a\r\nX: y".to_string()),
+            |c| c.service = service("http://host/base", &["/v1/images/generations"]),
+            |c| c.service = service("http://host:1", &["/"]),
+            |c| c.service = named("localhost:8368\r\nX: y"),
+            |c| c.service = named("localhost/x"),
+            |c| c.service = named(""),
         ];
         for (index, change) in broken.iter().enumerate() {
             let mut config = Config::for_test("http://127.0.0.1:1".to_string(), false);

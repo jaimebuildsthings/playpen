@@ -65,6 +65,11 @@ real one. `file-fence git-credential` gives git the same token.
 the gateway, for a pane with another agent. `pen` starts that agent with
 `file-fence enter <id>`, which drops every capability first.
 
+`pen-image` on the agent's path is a script in this image, for runs with an
+image provider (`--sdcpp`): it sends a prompt to the image server through the
+gateway and saves each image it gets back to a file. It runs on the agent image's bash, curl,
+jq and base64.
+
 ## Config (`/playpen.json`)
 
 ```json

@@ -12,6 +12,8 @@ pub(crate) struct Opts {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) internet: bool,
+    /// The image provider to run beside the model provider, if any.
+    pub(crate) image_provider: Option<String>,
     /// Let the agent push to this repo and use `gh` on it.
     pub(crate) github: bool,
     /// Work on a folder of repos at once: its name under `root`, or a path.
@@ -72,8 +74,28 @@ fn chosen_groups(matches: &ArgMatches, groups: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A `--<name>` flag for each image provider. A run takes one at most.
+fn image_args(image_providers: &[String]) -> impl Iterator<Item = Arg> + '_ {
+    image_providers.iter().map(|name| {
+        let others = image_providers.iter().filter(move |other| *other != name);
+        Arg::new(format!("images.{name}"))
+            .long(name)
+            .action(ArgAction::SetTrue)
+            .conflicts_with_all(others.map(|other| format!("images.{other}")))
+            .help(format!(
+                "Let the agent make images with {name} on this Mac, beside the model"
+            ))
+    })
+}
+
 /// The arguments of a run.
-fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Vec<Arg> {
+fn run_args(
+    harnesses: &[String],
+    providers: &[String],
+    local: &str,
+    image_providers: &[String],
+    groups: &[String],
+) -> Vec<Arg> {
     let flag = |name: &'static str, help: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue).help(help);
     let flags = providers.iter().map(|name| {
         Arg::new(name)
@@ -127,12 +149,19 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
             org,
             passthrough,
         ])
+        .chain(image_args(image_providers))
         .chain(group_args(groups))
         .collect()
 }
 
-fn command(harnesses: &[String], providers: &[String], local: &str, groups: &[String]) -> Command {
-    let run = run_args(harnesses, providers, local, groups);
+fn command(
+    harnesses: &[String],
+    providers: &[String],
+    local: &str,
+    image_providers: &[String],
+    groups: &[String],
+) -> Command {
+    let run = run_args(harnesses, providers, local, image_providers, groups);
     let built = Arg::new("harness")
         .value_name("HARNESS")
         .num_args(0..)
@@ -201,14 +230,20 @@ fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
 /// The names `pen`'s own flags and subcommands use, which a tool group
 /// can't have as well.
 pub(crate) fn builtin_names() -> Vec<String> {
-    let mut command = command(&[], &[], "", &[]);
+    let mut command = command(&[], &[], "", &[], &[]);
     command.build();
     let flags = command.get_arguments().filter_map(Arg::get_long).map(str::to_string);
     let subcommands = command.get_subcommands().map(|sub| sub.get_name().to_string());
     flags.chain(subcommands).collect()
 }
 
-fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], groups: &[String]) -> Opts {
+fn run_opts(
+    matches: &ArgMatches,
+    harnesses: &[String],
+    providers: &[String],
+    image_providers: &[String],
+    groups: &[String],
+) -> Opts {
     let provider = providers
         .iter()
         .find(|name| matches.value_source(name.as_str()).is_some());
@@ -217,6 +252,10 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], gr
         provider: provider.cloned(),
         model: provider.and_then(|name| matches.get_one::<String>(name).cloned()),
         internet: matches.get_flag("internet"),
+        image_provider: image_providers
+            .iter()
+            .find(|name| matches.get_flag(&format!("images.{name}")))
+            .cloned(),
         github: matches.get_flag("github"),
         org: matches.get_one::<String>("org").cloned(),
         rebuild: matches.get_flag("rebuild"),
@@ -233,19 +272,21 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], gr
     opts
 }
 
-/// Parse the command line (without the program name). `harnesses` and
-/// `providers` are the known harness and provider names, `local` the
-/// default provider, `groups` the tool groups, none of which may share a
-/// name with a flag. Also says whether `-v` was given. A request for help comes back as an error to print.
+/// Parse the command line (without the program name). `harnesses`,
+/// `providers` and `image_providers` are the known harness and provider
+/// names, `local` the default provider, `groups` the tool groups, none of
+/// which may share a name with a flag. Also says whether `-v` was given. A
+/// request for help comes back as an error to print.
 pub(crate) fn parse(
     argv: &[String],
     harnesses: &[String],
     providers: &[String],
     local: &str,
+    image_providers: &[String],
     groups: &[String],
 ) -> Result<(Cli, bool), clap::Error> {
     let line = std::iter::once("pen").chain(argv.iter().map(String::as_str));
-    let matches = command(harnesses, providers, local, groups).try_get_matches_from(line)?;
+    let matches = command(harnesses, providers, local, image_providers, groups).try_get_matches_from(line)?;
     let verbose = matches.get_flag("verbose");
     let cli = match matches.subcommand() {
         Some(("build", sub)) => Cli::Build {
@@ -270,7 +311,7 @@ pub(crate) fn parse(
             value: sub.get_one::<String>("value").cloned(),
             unset: sub.get_flag("unset"),
         },
-        _ => Cli::Run(run_opts(&matches, harnesses, providers, groups)),
+        _ => Cli::Run(run_opts(&matches, harnesses, providers, image_providers, groups)),
     };
     Ok((cli, verbose))
 }
@@ -286,6 +327,7 @@ mod tests {
             &["pi".to_string()],
             &["ollama".to_string(), "openrouter".to_string()],
             "ollama",
+            &["sdcpp".to_string(), "comfy".to_string()],
             &["video".to_string(), "web-2".to_string()],
         )
         .map(|(cli, _)| cli)
@@ -330,6 +372,19 @@ mod tests {
         assert_eq!(opts.provider.as_deref(), Some("ollama"));
         assert_eq!(opts.model.as_deref(), Some("qwen3:14b"));
         assert_eq!(opts.harness.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn an_image_provider_goes_beside_a_model_provider() {
+        assert!(run(&[]).image_provider.is_none());
+        let opts = run(&["--openrouter", "--sdcpp", "pi"]);
+        assert_eq!(opts.provider.as_deref(), Some("openrouter"));
+        assert_eq!(opts.image_provider.as_deref(), Some("sdcpp"));
+        assert_eq!(opts.harness.as_deref(), Some("pi"));
+        assert_eq!(run(&["--sdcpp"]).image_provider.as_deref(), Some("sdcpp"));
+        // One at a time, and it takes no model.
+        assert!(cli(&["--sdcpp", "--comfy"]).is_err());
+        assert!(cli(&["--sdcpp=m"]).is_err());
     }
 
     #[test]
@@ -381,7 +436,7 @@ mod tests {
     fn verbose_goes_anywhere_before_the_harness_args() {
         let verbose = |args: &[&str]| {
             let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama", &[]).map(|(_, verbose)| verbose)
+            parse(&argv, &["pi".to_string()], &["ollama".to_string()], "ollama", &[], &[]).map(|(_, verbose)| verbose)
         };
         assert!(!verbose(&[]).unwrap());
         for args in [
