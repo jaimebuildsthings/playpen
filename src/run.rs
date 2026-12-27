@@ -759,6 +759,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             "name": name,
             "upstream": server.upstream,
             "paths": server.paths,
+            "host": server.host,
         });
     }
     drop(key);

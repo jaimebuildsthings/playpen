@@ -373,6 +373,7 @@ fn the_image_server_is_reachable_only_when_asked_for() {
             "name": "sdcpp",
             "upstream": "http://host.containers.internal:8368",
             "paths": ["/v1/images/generations", "/v1/images/edits"],
+            "host": "localhost:8368",
         })
     );
     assert_eq!(config["route"]["upstream"], "https://openrouter.ai");

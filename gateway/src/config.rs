@@ -52,6 +52,10 @@ pub(crate) struct Service {
     pub(crate) name: String,
     pub(crate) upstream: String,
     pub(crate) paths: Vec<String>,
+    /// host[:port] to send as the Host header instead of the upstream's, for
+    /// a server that takes only some names, such as sd-server, which refuses
+    /// any but `localhost` and IP addresses against DNS rebinding.
+    pub(crate) host: Option<String>,
 }
 
 impl From<Service> for Route {
@@ -149,13 +153,23 @@ fn check_upstream(url: &str, paths: &[String]) -> Result<Upstream, String> {
     Ok(upstream)
 }
 
+/// Where the service's upstream is, with the Host header it is sent.
+fn check_service(service: &Service) -> Result<Upstream, String> {
+    let mut upstream = check_upstream(&service.upstream, &service.paths)?;
+    if let Some(host) = &service.host {
+        let named = parse_upstream(&format!("http://{host}")).ok_or("host must be host[:port]")?;
+        upstream.authority = named.authority;
+    }
+    Ok(upstream)
+}
+
 /// Refuse to start on a config that would not filter as intended. Returns
 /// where the route's upstream is, and the service's.
 pub(crate) fn validate(config: &Config) -> Result<(Upstream, Option<Upstream>), String> {
     let route = &config.route;
     let upstream = check_upstream(&route.upstream, &route.paths)?;
     let service = match &config.service {
-        Some(service) => Some(check_upstream(&service.upstream, &service.paths).map_err(|e| format!("service: {e}"))?),
+        Some(service) => Some(check_service(service).map_err(|e| format!("service: {e}"))?),
         None => None,
     };
     let clean = |text: &str| text.bytes().all(|b| (0x20..0x7f).contains(&b));
@@ -281,6 +295,30 @@ mod tests {
     }
 
     #[test]
+    fn a_service_is_sent_the_host_it_asks_for() {
+        let mut config = Config::for_test("http://127.0.0.1:1".to_string(), false);
+        config.service = Some(Service {
+            name: "images".to_string(),
+            upstream: "http://host.containers.internal:8368".to_string(),
+            paths: strings(&["/v1/images/generations"]),
+            host: Some("localhost:8368".to_string()),
+        });
+        let (route, service) = validate(&config).unwrap();
+        let service = service.unwrap();
+        assert_eq!(
+            (service.host.as_str(), service.port),
+            ("host.containers.internal", 8368)
+        );
+        assert_eq!(service.authority, "localhost:8368");
+        assert_eq!(route.authority, "127.0.0.1:1");
+        config.service.as_mut().unwrap().host = None;
+        assert_eq!(
+            validate(&config).unwrap().1.unwrap().authority,
+            "host.containers.internal:8368"
+        );
+    }
+
+    #[test]
     fn bad_configs_are_refused() {
         assert!(validate(&Config::for_test("http://127.0.0.1:1".to_string(), false)).is_ok());
         fn service(upstream: &str, paths: &[&str]) -> Option<Service> {
@@ -288,9 +326,16 @@ mod tests {
                 name: "images".to_string(),
                 upstream: upstream.to_string(),
                 paths: strings(paths),
+                host: None,
             })
         }
-        let broken: [fn(&mut Config); 11] = [
+        fn named(host: &str) -> Option<Service> {
+            Some(Service {
+                host: Some(host.to_string()),
+                ..service("http://host:1", &["/v1/images/generations"]).unwrap()
+            })
+        }
+        let broken: [fn(&mut Config); 14] = [
             |c| c.route.paths = vec![],
             |c| c.route.paths = strings(&[""]),
             |c| c.route.paths = strings(&["/"]),
@@ -302,6 +347,9 @@ mod tests {
             |c| c.key = Some("a\r\nX: y".to_string()),
             |c| c.service = service("http://host/base", &["/v1/images/generations"]),
             |c| c.service = service("http://host:1", &["/"]),
+            |c| c.service = named("localhost:8368\r\nX: y"),
+            |c| c.service = named("localhost/x"),
+            |c| c.service = named(""),
         ];
         for (index, change) in broken.iter().enumerate() {
             let mut config = Config::for_test("http://127.0.0.1:1".to_string(), false);

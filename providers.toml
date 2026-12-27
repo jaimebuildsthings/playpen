@@ -137,6 +137,7 @@ thinking_levels = ["low", "high", "xhigh"]
 # `pen --llamacpp --sdcpp`, and the agent makes images with `pen-image`.
 #
 #   upstream        scheme://host[:port] the gateway forwards to, with no key
+#   host            host[:port] to send as the Host header instead (optional)
 #   paths           the only API paths forwarded to it, as for a provider. The
 #                   agent asks `<gateway>/v1/images/generations` and `/edits`
 #   health, health_hint   host:port on this Mac that answers when it is up,
@@ -146,6 +147,8 @@ thinking_levels = ["low", "high", "xhigh"]
 # model it was started with.
 [image_providers.sdcpp]
 upstream = "http://host.containers.internal:8368"
+# sd-server answers only to localhost and IP addresses, against DNS rebinding.
+host = "localhost:8368"
 # OpenAI-style generation and editing only: no uploads, downloads or scripts.
 paths = ["/v1/images/generations", "/v1/images/edits"]
 health = "127.0.0.1:8368"

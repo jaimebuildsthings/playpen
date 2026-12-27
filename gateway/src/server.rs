@@ -190,6 +190,7 @@ mod tests {
                 name: "images".to_string(),
                 upstream: format!("http://127.0.0.1:{service}"),
                 paths: vec!["/v1/images/generations".to_string()],
+                host: Some("localhost:8368".to_string()),
             });
             config
         };
@@ -209,6 +210,7 @@ mod tests {
             "{}",
             to_service[0]
         );
+        assert!(to_service[0].contains("Host: localhost:8368\r\n"), "{}", to_service[0]);
         assert!(to_service[0].ends_with("\r\n\r\nhi"), "{}", to_service[0]);
         assert!(!to_service[0].contains("Authorization"), "{}", to_service[0]);
         let to_provider = to_provider.lock().unwrap().clone();

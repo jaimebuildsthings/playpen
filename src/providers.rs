@@ -31,6 +31,8 @@ pub(crate) struct Providers {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageProvider {
     pub(crate) upstream: String,
+    /// What to send as the Host header, if not the upstream's.
+    pub(crate) host: Option<String>,
     pub(crate) paths: Vec<String>,
     pub(crate) health: String,
     pub(crate) health_hint: Option<String>,
