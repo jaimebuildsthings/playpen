@@ -48,7 +48,16 @@ fn dispatch(argv: &[String]) -> Res<i32> {
     let groups = config::load_config()
         .map(|conf| config::usable_groups(&conf, &providers))
         .unwrap_or_default();
-    let cli = match args::parse(argv, &harness::harness_names(), &names, &providers.default, &groups) {
+    // So does every image provider.
+    let image_names: Vec<String> = providers.image_providers.keys().cloned().collect();
+    let cli = match args::parse(
+        argv,
+        &harness::harness_names(),
+        &names,
+        &providers.default,
+        &image_names,
+        &groups,
+    ) {
         Ok((cli, verbose)) => {
             ui::set_verbose(verbose);
             cli

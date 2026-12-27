@@ -261,7 +261,7 @@ pen_image() {
 printf '{"created":1,"data":[{"b64_json":"%s"},{"b64_json":"%s"}]}' \
   "$(printf first | base64)" "$(printf second | base64)" >"${images}/two.json"
 printf '{"created":1,"data":[{"b64_json":"%s"}]}' "$(printf changed | base64)" >"${images}/one.json"
-echo 'playpen gateway: cannot reach sd-server at http://host.containers.internal:8368 (refused). Is it running?' \
+echo 'playpen gateway: cannot reach sdcpp at http://host.containers.internal:8368 (refused). Is it running?' \
   >"${images}/down.txt"
 images_url=http://gateway.playpen:8080/v1/images
 
@@ -275,7 +275,7 @@ check "it names the files" "cat-1.png cat-2.png" "$(paste -sd ' ' - <"${images}/
 
 rm -f "${images}/work/"*
 check "a refusal fails" 1 "$(pen_image 502 "${images}/down.txt" -o dog.png 'a dog')"
-check "and says why" 1 "$(grep -c 'answered 502: playpen gateway: cannot reach sd-server' "${images}/err")"
+check "and says why" 1 "$(grep -c 'answered 502: playpen gateway: cannot reach sdcpp' "${images}/err")"
 check "and saves nothing" "" "$(ls "${images}/work")"
 
 printf 'png' >"${images}/work/in.png"
@@ -290,8 +290,8 @@ check "it saves the one image under the name given" changed "$(cat "${images}/wo
 
 rm -f "${images}/calls"
 images_url=""
-check "pen-image is off without --images" 1 "$(pen_image 200 "${images}/one.json" 'a cat')"
-check "and says how to turn it on" 1 "$(grep -c 'pen --images' "${images}/err")"
+check "pen-image is off without an image provider" 1 "$(pen_image 200 "${images}/one.json" 'a cat')"
+check "and says how to turn one on" 1 "$(grep -c 'pen --sdcpp' "${images}/err")"
 check "and asks nothing" "" "$(find "${images}" -maxdepth 1 -name calls)"
 
 if ((failures)); then

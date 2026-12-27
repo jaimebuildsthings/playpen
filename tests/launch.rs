@@ -362,7 +362,7 @@ fn a_provider_key_reaches_only_the_gateways_stdin() {
 fn the_image_server_is_reachable_only_when_asked_for() {
     let bench = Bench::new("images");
     // Whether sd-server is up on this Mac or not: it only changes the summary.
-    let out = bench.pen(&["--openrouter", "--images"]);
+    let out = bench.pen(&["--openrouter", "--sdcpp"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let (gateway, fill, agent) = bench.started();
     let config = gateway.unwrap().json();
@@ -370,7 +370,7 @@ fn the_image_server_is_reachable_only_when_asked_for() {
     assert_eq!(
         config["service"],
         serde_json::json!({
-            "name": "sd-server",
+            "name": "sdcpp",
             "upstream": "http://host.containers.internal:8368",
             "paths": ["/v1/images/generations", "/v1/images/edits"],
         })

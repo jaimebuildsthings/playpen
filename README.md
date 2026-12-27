@@ -28,7 +28,7 @@ Only for some features:
 | `--anthropic` | a Claude subscription token, from `claude setup-token` |
 | `--github` | a GitHub App of your own, installed on the repo ([GitHub](#github)) and an `origin` on github.com |
 | task panes (`pen-task`) | starting `pen` from a [Rex](https://www.superlogical.com/rex) terminal |
-| `--images` | stable-diffusion.cpp's `sd-server`, running on the Mac ([Images](#images)) |
+| `--sdcpp` | stable-diffusion.cpp's `sd-server`, running on the Mac ([Images](#images)) |
 
 ### Install
 
@@ -78,7 +78,7 @@ pen claude --anthropic [model]  # Claude Code on your Claude subscription
 pen hermes                      # Hermes Agent, on local Ollama
 pen opencode                    # opencode (sst/opencode), on local Ollama
 pen --internet                  # allow the public internet for this run
-pen --images                    # let the agent make images with sd-server on the Mac
+pen --sdcpp                     # let the agent make images with sd-server on the Mac
 pen --github                    # let the agent commit, push and use gh here
 pen --org=acme                  # every repo in <root>/acme at once (or a path)
 pen pi -- --continue            # arguments after -- go to the harness
@@ -232,9 +232,10 @@ never talks to Rex; it only names the pane, at most 16 per run.
 
 ## Images
 
-With `--images` the agent can make images with stable-diffusion.cpp's
-`sd-server`, which runs on the Mac and can use its GPU. In the sandbox the
-agent runs `pen-image`, which saves each image to a file:
+With an image provider the agent can make images. `--sdcpp` adds
+stable-diffusion.cpp's `sd-server`, which runs on the Mac and can use its GPU,
+beside the model provider: `pen --llamacpp --sdcpp`. In the sandbox the agent
+runs `pen-image`, which saves each image to a file:
 
 ```sh
 pen-image -o cat.png "a cat asleep on a keyboard"
@@ -255,7 +256,7 @@ To set it up:
 
    Replace `<MODEL_FILE>` with the model's path. A model that comes in parts,
    such as Flux, takes other flags: see stable-diffusion.cpp's documentation.
-3. Start `pen` with `--images`.
+3. Start `pen` with `--sdcpp`.
 
 `sd-server` serves only the model it was started with. If it isn't running,
 the run starts anyway and `Images:` in the summary says so: start it before
@@ -263,8 +264,7 @@ the agent asks for an image.
 
 The gateway forwards only `/v1/images/generations` and `/v1/images/edits`
 to it, so the agent can't use its web UI, model downloads, uploads or
-scripts. Another server with the same OpenAI-style API works too: change
-`[images]` in `providers.toml`.
+scripts.
 
 ## Isolation
 
@@ -290,7 +290,7 @@ scripts. Another server with the same OpenAI-style API works too: change
   `--internet` it also proxies HTTP/HTTPS to public addresses only: no LAN,
   Tailscale or Mac ports.
   With `--github` it proxies HTTPS to `github.com` and `api.github.com` only.
-  With `--images` it also forwards the two image paths to `sd-server` on the
+  With `--sdcpp` it also forwards the two image paths to `sd-server` on the
   Mac.
 - **Keys:** read from 1Password at launch and held only by the gateway. The
   GitHub App key never leaves `pen`; the gateway hands the agent the run's
@@ -311,7 +311,7 @@ Not protected:
   which can start the harness with other settings inside the same sandbox.
 - What the agent reads goes to the model provider, and with `--internet`
   anywhere public. A cloud key can be spent while it runs.
-- With `--images`: `sd-server` reads whatever the agent sends it, images
+- With `--sdcpp`: `sd-server` reads whatever the agent sends it, images
   included, on the Mac and outside the sandbox.
 - With `--github`: what the agent reads can be sent to GitHub, and it can
   read anything public there. It can do whatever the app may on the repo,
@@ -330,6 +330,9 @@ Not protected:
 - **Provider:** add a `[providers.<name>]` table to `providers.toml`, which
   explains each setting. Cloud providers get a `--<name>` flag and a
   `<name>.key` config line.
+- **Image provider:** add an `[image_providers.<name>]` table to
+  `providers.toml`, for a server on the Mac with an OpenAI-style images API.
+  It gets a `--<name>` flag.
 
 Neither needs a rebuild, and neither can loosen the isolation.
 

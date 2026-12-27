@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # pen-image: make an image with the image server on the user's Mac, through
 # the gateway, and save it to a file. The image's data never passes through
-# the agent's context. `pen --images` sets PLAYPEN_IMAGES to the server's
-# OpenAI-style images API at the gateway.
+# the agent's context. A run with an image provider (`pen --sdcpp`) sets
+# PLAYPEN_IMAGES to its OpenAI-style images API at the gateway.
 #
 # Needs bash, curl, jq and base64, which every harness image has.
 
@@ -72,7 +72,7 @@ done
 
 [[ -n "${prompt}" ]] || fail "give one PROMPT, in quotes. See pen-image -h."
 [[ -n "${PLAYPEN_IMAGES:-}" ]] ||
-  fail "making images is off in this session. The user can start one with \`pen --images\`."
+  fail "making images is off in this session. The user can start one with an image provider, such as \`pen --sdcpp\`."
 [[ "${count}" =~ ^[1-8]$ ]] || fail "-n takes a number from 1 to 8."
 [[ -z "${size}" || "${size}" =~ ^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$ ]] ||
   fail "-s takes WIDTHxHEIGHT, such as 1024x1024."

@@ -100,8 +100,7 @@ struct Summary<'a> {
     cloud: bool,
     internet: bool,
     github: Option<&'a str>,
-    /// With `--images`: the image server's name, and why it is not up, if it
-    /// is not.
+    /// With an image provider: its name, and why it is not up, if it is not.
     images: Option<(&'a str, Option<&'a str>)>,
     packages: &'a [String],
     tools: &'a [String],
@@ -610,15 +609,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         None
     };
     let github_repo = github_app.as_ref().map(github::App::repo);
-    let image_server = if opts.images {
-        let server = providers.images.as_ref();
-        Some(server.ok_or_else(|| fail!("--images: providers.toml has no [images] table."))?)
-    } else {
-        None
-    };
+    let image_server = opts
+        .image_provider
+        .as_ref()
+        .map(|name| (name.as_str(), &providers.image_providers[name]));
     // Not a reason to stop: the agent can work without it, and the user can
     // start it later.
-    let image_server_down = image_server.and_then(|server| server.down());
+    let image_server_down = image_server.and_then(|(_, server)| server.down());
     let mut visible = Vec::new();
     if !on_volume {
         for dir in &git_dirs {
@@ -661,7 +658,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         cloud: provider.cloud,
         internet: opts.internet,
         github: github_repo.as_deref(),
-        images: image_server.map(|server| (server.name.as_str(), image_server_down.as_deref())),
+        images: image_server.map(|(name, _)| (name, image_server_down.as_deref())),
         packages: &packages,
         tools: &tools,
         hidden: &hidden,
@@ -757,9 +754,9 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "internet": opts.internet,
         "tasks": tasks::available(),
     });
-    if let Some(server) = image_server {
+    if let Some((name, server)) = image_server {
         gateway_config["service"] = serde_json::json!({
-            "name": server.name,
+            "name": name,
             "upstream": server.upstream,
             "paths": server.paths,
         });
@@ -1065,35 +1062,31 @@ mod tests {
                 ..summary(Workspace::Repo(Path::new("/r")))
             })
         };
-        let up = with(("sd-server", None), false, false);
+        let up = with(("sdcpp", None), false, false);
         assert!(
-            up.contains(&"Network+: OFFLINE: llamacpp and sd-server on this Mac only".to_string()),
+            up.contains(&"Network+: OFFLINE: llamacpp and sdcpp on this Mac only".to_string()),
             "{up:?}"
         );
         assert!(
-            up.contains(&"Images: sd-server on this Mac, with `pen-image`".to_string()),
+            up.contains(&"Images: sdcpp on this Mac, with `pen-image`".to_string()),
             "{up:?}"
         );
-        let down = with(
-            ("sd-server", Some("sd-server isn't running.\n  Start it.")),
-            true,
-            false,
-        );
+        let down = with(("sdcpp", Some("sd-server isn't running.\n  Start it.")), true, false);
         assert!(
-            down.contains(&"Network+: the llamacpp API and sd-server on this Mac only".to_string()),
+            down.contains(&"Network+: the llamacpp API and sdcpp on this Mac only".to_string()),
             "{down:?}"
         );
         assert!(
             down.contains(&"Images!: sd-server isn't running.\nStart it.".to_string()),
             "{down:?}"
         );
-        let internet = with(("sd-server", None), false, true);
+        let internet = with(("sdcpp", None), false, true);
         assert!(
-            internet.contains(&"Network!: INTERNET: the public internet, and sd-server on this Mac".to_string()),
+            internet.contains(&"Network!: INTERNET: the public internet, and sdcpp on this Mac".to_string()),
             "{internet:?}"
         );
         let none = lines(&summary(Workspace::Repo(Path::new("/r"))));
-        assert!(!none.iter().any(|row| row.contains("sd-server")), "{none:?}");
+        assert!(!none.iter().any(|row| row.contains("sdcpp")), "{none:?}");
     }
 
     #[test]

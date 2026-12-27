@@ -16,7 +16,7 @@ pub(crate) struct Facts<'a> {
     pub(crate) internet: bool,
     /// `owner/repo` on a --github run.
     pub(crate) github: Option<&'a str>,
-    /// Whether `pen-image` can reach the image server (`--images`).
+    /// Whether `pen-image` can reach an image provider (`--sdcpp`).
     pub(crate) images: bool,
     pub(crate) tasks: bool,
     /// Extra packages in the image: `tools` and the groups chosen for the run.
