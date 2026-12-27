@@ -46,6 +46,27 @@
 # Used when no cloud provider flag is given.
 default = "ollama"
 
+# The image server for `--images`, on this Mac beside the model provider: the
+# agent makes images with `pen-image`. Its settings:
+#
+#   name            what `pen` calls it
+#   upstream        scheme://host[:port] the gateway forwards to, with no key
+#   paths           the only API paths forwarded to it, as for a provider
+#   health, health_hint   host:port on this Mac that answers when it is up,
+#                   and what to say when it doesn't
+#
+# stable-diffusion.cpp's sd-server, on its default port. It serves one model,
+# the one it was started with.
+[images]
+name = "sd-server"
+upstream = "http://host.containers.internal:8368"
+# OpenAI-style generation and editing only: no uploads, downloads or scripts.
+paths = ["/v1/images/generations", "/v1/images/edits"]
+health = "127.0.0.1:8368"
+health_hint = """
+sd-server isn't running on this Mac (nothing answered on 127.0.0.1:8368).
+  Start it before the agent asks for an image, with `sd-server -m <model>`."""
+
 [providers.ollama]
 cloud = false
 upstream = "http://host.containers.internal:11434"

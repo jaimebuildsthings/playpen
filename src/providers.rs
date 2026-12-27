@@ -16,9 +16,36 @@ use std::time::{Duration, Instant};
 #[serde(deny_unknown_fields)]
 pub(crate) struct Providers {
     pub(crate) default: String,
+    /// The image server for `--images`.
+    pub(crate) images: Option<ImageServer>,
     pub(crate) providers: BTreeMap<String, Provider>,
     #[serde(default)]
     pub(crate) models: Vec<ModelRule>,
+}
+
+/// A server on this Mac that makes images, reached through the gateway with
+/// no key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageServer {
+    pub(crate) name: String,
+    pub(crate) upstream: String,
+    pub(crate) paths: Vec<String>,
+    pub(crate) health: String,
+    pub(crate) health_hint: Option<String>,
+}
+
+impl ImageServer {
+    /// Whether it answers now, and if not, what to tell the user.
+    pub(crate) fn down(&self) -> Option<String> {
+        if answers(&self.health) {
+            return None;
+        }
+        Some(match &self.health_hint {
+            Some(hint) => hint.trim().to_string(),
+            None => format!("{} isn't running: nothing answered on {}.", self.name, self.health),
+        })
+    }
 }
 
 /// What is special about the models whose name contains `match`.
@@ -119,17 +146,21 @@ pub(crate) fn load_providers() -> Res<Providers> {
     }
 }
 
+/// Whether something on this Mac takes a connection at `address`.
+fn answers(address: &str) -> bool {
+    address
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok())
+}
+
 /// Check from this Mac that a local provider is up.
 pub(crate) fn check_health(provider: &Provider) -> Res<()> {
     let Some(address) = &provider.health else {
         return Ok(());
     };
-    let up = address
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut addrs| addrs.next())
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok());
-    if up {
+    if answers(address) {
         return Ok(());
     }
     Err(Fail(match &provider.health_hint {

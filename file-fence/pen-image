@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# pen-image: make an image with the image server on the user's Mac, through
+# the gateway, and save it to a file. The image's data never passes through
+# the agent's context. `pen --images` sets PLAYPEN_IMAGES to the server's
+# OpenAI-style images API at the gateway.
+#
+# Needs bash, curl, jq and base64, which every harness image has.
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: pen-image [-o FILE] [-s WIDTHxHEIGHT] [-n COUNT] [-i IMAGE]... PROMPT
+
+Makes an image with the image model on the user's Mac and saves it.
+
+  -o FILE   where to save it: .png, .jpg or .webp (default: image-<time>.png
+            in this folder). With -n, FILE-1.png, FILE-2.png and so on.
+  -s SIZE   width x height in pixels, such as 1024x1024 (default: the server's)
+  -n COUNT  how many images, 1 to 8 (default: 1)
+  -i IMAGE  change this image instead of starting from nothing; give -i again
+            for more. Saves .png or .jpg only.
+
+One image can take minutes. Prints the path of each image saved.
+EOF
+}
+
+fail() {
+  printf 'pen-image: %s\n' "$1" >&2
+  exit 1
+}
+
+out=""
+size=""
+count=1
+inputs=()
+prompt=""
+# Options may come after the prompt too.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o | -s | -n | -i)
+      [[ $# -ge 2 ]] || fail "$1 needs a value. See pen-image -h."
+      case "$1" in
+        -o) out="$2" ;;
+        -s) size="$2" ;;
+        -n) count="$2" ;;
+        -i) inputs+=("$2") ;;
+      esac
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      # Only the prompt after this, even if it starts with -.
+      shift
+      for word in "$@"; do
+        [[ -z "${prompt}" ]] || fail "give one PROMPT, in quotes. See pen-image -h."
+        prompt="${word}"
+      done
+      break
+      ;;
+    -*) fail "unknown option $1. See pen-image -h." ;;
+    *)
+      [[ -z "${prompt}" ]] || fail "give one PROMPT, in quotes. See pen-image -h."
+      prompt="$1"
+      shift
+      ;;
+  esac
+done
+
+[[ -n "${prompt}" ]] || fail "give one PROMPT, in quotes. See pen-image -h."
+[[ -n "${PLAYPEN_IMAGES:-}" ]] ||
+  fail "making images is off in this session. The user can start one with \`pen --images\`."
+[[ "${count}" =~ ^[1-8]$ ]] || fail "-n takes a number from 1 to 8."
+[[ -z "${size}" || "${size}" =~ ^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$ ]] ||
+  fail "-s takes WIDTHxHEIGHT, such as 1024x1024."
+
+# The file name, and the format the server is asked for.
+if [[ -z "${out}" ]]; then
+  out="image-$(date +%Y%m%d-%H%M%S).png"
+fi
+case "$(printf '%s' "${out}" | tr '[:upper:]' '[:lower:]')" in
+  *.png) format=png ;;
+  *.jpg | *.jpeg) format=jpeg ;;
+  *.webp) format=webp ;;
+  *) fail "-o needs a name ending in .png, .jpg or .webp." ;;
+esac
+if [[ ${#inputs[@]} -gt 0 ]]; then
+  [[ "${format}" != webp ]] || fail "changing an image saves .png or .jpg only."
+  for input in "${inputs[@]}"; do
+    [[ -f "${input}" ]] || fail "no such file: ${input}"
+    # curl would read these characters in a file name as settings of its own.
+    [[ "${input}" != *[\;,\"]* ]] || fail "rename ${input}: curl can't send a name with ; , or \" in it."
+  done
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/pen-image.XXXXXX")"
+trap 'rm -rf "${work}"' EXIT
+reply="${work}/reply.json"
+# Straight to the gateway, never through the --internet proxy. No time limit:
+# a slow model can take minutes.
+send=(curl -sS --noproxy '*' --connect-timeout 15 -o "${reply}" -w '%{http_code}')
+if [[ ${#inputs[@]} -eq 0 ]]; then
+  # $prompt and the rest are jq's variables, not the shell's.
+  # shellcheck disable=SC2016
+  jq -n --arg prompt "${prompt}" --arg size "${size}" --arg format "${format}" --argjson n "${count}" \
+    '{prompt: $prompt, n: $n, output_format: $format} + (if $size == "" then {} else {size: $size} end)' \
+    >"${work}/request.json"
+  send+=(-H 'Content-Type: application/json' --data-binary "@${work}/request.json"
+    "${PLAYPEN_IMAGES}/generations")
+else
+  # --form-string sends the text as it is; -F would read a leading @ or < as a file.
+  send+=(--form-string "prompt=${prompt}" --form-string "n=${count}" --form-string "output_format=${format}")
+  [[ -z "${size}" ]] || send+=(--form-string "size=${size}")
+  for input in "${inputs[@]}"; do
+    send+=(-F "image[]=@${input}")
+  done
+  send+=("${PLAYPEN_IMAGES}/edits")
+fi
+
+status="$("${send[@]}")" || fail "the gateway did not answer."
+[[ "${status}" == 200 ]] || fail "the image server answered ${status}: $(head -c 500 "${reply}")"
+made="$(jq '.data | length' "${reply}" 2>/dev/null)" || fail "the image server's answer was not JSON."
+[[ "${made}" -gt 0 ]] || fail "the image server sent no image."
+
+for ((i = 0; i < made; i++)); do
+  file="${out}"
+  if [[ "${made}" -gt 1 ]]; then
+    file="${out%.*}-$((i + 1)).${out##*.}"
+  fi
+  jq -r ".data[${i}].b64_json // empty" "${reply}" | base64 -d >"${file}" ||
+    fail "could not save image $((i + 1)) to ${file}."
+  [[ -s "${file}" ]] || fail "image $((i + 1)) came back empty."
+  printf '%s\n' "${file}"
+done

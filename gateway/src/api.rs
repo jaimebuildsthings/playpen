@@ -1,6 +1,7 @@
-//! Port 8080: the reverse proxy to the one configured provider.
+//! Port 8080: the reverse proxy to the one configured provider, and to the
+//! service beside it, if there is one.
 
-use crate::config::{Config, Upstream};
+use crate::config::{Config, Route, Upstream};
 use crate::http::{build_head, path_allowed, read_request, respond};
 use crate::CONNECT_TIMEOUT;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -40,6 +41,8 @@ const DROP_HEADERS: &[&str] = &[
 pub(crate) struct State {
     pub(crate) config: Config,
     pub(crate) upstream: Upstream,
+    /// The service, as a route with no key, and where it is.
+    pub(crate) service: Option<(Route, Upstream)>,
     pub(crate) tls: TlsConnector,
 }
 
@@ -154,9 +157,9 @@ where
     Some(())
 }
 
-/// Reverse proxy to the one configured provider.
+/// Reverse proxy to the one configured provider, or to the service for its
+/// own paths.
 pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
-    let route = &state.config.route;
     let Some((head, rest)) = read_request(&mut client).await else {
         return respond(&mut client, 400, "bad request").await;
     };
@@ -169,6 +172,10 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
     if let Some((kind, rest)) = task.filter(|_| head.method == "POST") {
         return start_task(&mut client, state.config.tasks, kind, rest).await;
     }
+    let (route, target) = match &state.service {
+        Some((service, at)) if path_allowed(&head.target, &service.paths) => (service, at),
+        _ => (&state.config.route, &state.upstream),
+    };
     let path = head.target.split('?').next().unwrap_or("").to_string();
     if !API_METHODS.contains(&head.method.as_str()) || !path_allowed(&head.target, &route.paths) {
         eprintln!("DENY api {} {path}", head.method);
@@ -212,7 +219,7 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
         .filter(|(name, _)| !drop.contains(&name.to_ascii_lowercase()))
         .cloned()
         .collect();
-    headers.push(("Host".to_string(), state.upstream.authority.clone()));
+    headers.push(("Host".to_string(), target.authority.clone()));
     headers.push(("Connection".to_string(), "close".to_string()));
     headers.push(("Content-Length".to_string(), length.to_string()));
     if let (Some((header, format)), Some(key)) = (auth, &state.config.key) {
@@ -230,14 +237,14 @@ pub(crate) async fn handle_api(state: Arc<State>, mut client: TcpStream) {
             route.name, route.upstream
         )
     };
-    let address = (state.upstream.host.as_str(), state.upstream.port);
+    let address = (target.host.as_str(), target.port);
     let upstream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(e)) => return respond(&mut client, 502, &unreachable(e.to_string())).await,
         Err(_) => return respond(&mut client, 502, &unreachable("timed out".to_string())).await,
     };
-    if state.upstream.tls {
-        let Ok(name) = ServerName::try_from(state.upstream.host.clone()) else {
+    if target.tls {
+        let Ok(name) = ServerName::try_from(target.host.clone()) else {
             return respond(&mut client, 502, "bad upstream host").await;
         };
         let upstream = match timeout(CONNECT_TIMEOUT, state.tls.connect(name, upstream)).await {

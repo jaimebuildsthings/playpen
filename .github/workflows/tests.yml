@@ -85,7 +85,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Shellcheck
-        run: shellcheck -x .github/scripts/release .github/scripts/package .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push
+        run: shellcheck -x .github/scripts/release .github/scripts/package .github/scripts/lint-commits .github/scripts/test .github/scripts/lint .githooks/pre-push file-fence/pen-image
       - name: Test
         run: .github/scripts/test
 

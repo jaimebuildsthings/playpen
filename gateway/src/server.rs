@@ -1,7 +1,7 @@
 //! Starting the listeners and handing each connection to its handler.
 
 use crate::api::{handle_api, set_token, tls_connector, State};
-use crate::config::{is_client, validate, ClientRange, Config};
+use crate::config::{is_client, validate, ClientRange, Config, Route};
 use crate::proxy::{handle_proxy, Rules};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -41,12 +41,14 @@ where
 
 /// Check the config and start the listeners it asks for. Returns their addresses.
 pub(crate) async fn serve(
-    config: Config,
+    mut config: Config,
     host: &str,
     api_port: u16,
     proxy_port: u16,
 ) -> std::io::Result<Vec<SocketAddr>> {
-    let upstream = validate(&config).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let (upstream, service_upstream) =
+        validate(&config).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let service = config.service.take().map(Route::from).zip(service_upstream);
     let rules = Arc::new(Rules {
         internet: config.internet,
         hosts: config.hosts.clone(),
@@ -66,6 +68,7 @@ pub(crate) async fn serve(
     let state = Arc::new(State {
         config,
         upstream,
+        service,
         tls: tls_connector(),
     });
     let api = TcpListener::bind((host, api_port)).await?;
@@ -86,15 +89,16 @@ pub(crate) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Service;
     use crate::http::read_head;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::timeout;
 
-    /// Send `request` to the gateway (listener `index`) in front of a fake
-    /// upstream. Returns (reply, everything the upstream received per
-    /// connection), or None if local sockets are not allowed here.
-    async fn exchange(internet: bool, index: usize, request: &str) -> Option<(String, Vec<String>)> {
+    /// A stand-in upstream that answers every request with `body`. Returns
+    /// its port and everything it received, per connection, or None if local
+    /// sockets are not allowed here.
+    async fn fake_upstream(body: &'static str) -> Option<(u16, Arc<Mutex<Vec<String>>>)> {
         let upstream = match TcpListener::bind("127.0.0.1:0").await {
             Ok(listener) => listener,
             Err(e) => {
@@ -103,7 +107,7 @@ mod tests {
                 return None;
             }
         };
-        let up_port = upstream.local_addr().unwrap().port();
+        let port = upstream.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = seen.clone();
         tokio::spawn(async move {
@@ -122,25 +126,39 @@ mod tests {
                     String::from_utf8_lossy(&head),
                     String::from_utf8_lossy(&rest)
                 ));
-                let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUPSTREAM")
-                    .await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
             }
         });
-        let config = Config::for_test(format!("http://127.0.0.1:{up_port}"), internet);
+        Some((port, seen))
+    }
+
+    /// Start a gateway with `config`, send `request` to its listener `index`
+    /// and return the reply, once the upstream has had time to record it.
+    async fn send(config: Config, index: usize, request: &str) -> String {
         let addrs = serve(config, "127.0.0.1", 0, 0).await.unwrap();
         let mut client = TcpStream::connect(addrs[index]).await.unwrap();
-        client
-            .write_all(request.replace("UPPORT", &up_port.to_string()).as_bytes())
-            .await
-            .unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
         let mut reply = Vec::new();
         let _ = timeout(Duration::from_secs(10), client.read_to_end(&mut reply))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
+        String::from_utf8_lossy(&reply).to_string()
+    }
+
+    /// Send `request` to the gateway (listener `index`) in front of a fake
+    /// upstream. Returns (reply, everything the upstream received per
+    /// connection), or None if local sockets are not allowed here.
+    async fn exchange(internet: bool, index: usize, request: &str) -> Option<(String, Vec<String>)> {
+        let (port, seen) = fake_upstream("UPSTREAM").await?;
+        let config = Config::for_test(format!("http://127.0.0.1:{port}"), internet);
+        let reply = send(config, index, &request.replace("UPPORT", &port.to_string())).await;
         let seen = seen.lock().unwrap().clone();
-        Some((String::from_utf8_lossy(&reply).to_string(), seen))
+        Some((reply, seen))
     }
 
     #[tokio::test]
@@ -156,6 +174,50 @@ mod tests {
         assert!(seen[0].ends_with("\r\n\r\nhello"), "{}", seen[0]);
         assert!(!seen[0].contains("from-agent"));
         assert!(!seen[0].contains("gateway.playpen"));
+    }
+
+    #[tokio::test]
+    async fn a_service_gets_its_own_paths_and_never_the_key() {
+        let Some((provider, to_provider)) = fake_upstream("PROVIDER").await else {
+            return;
+        };
+        let Some((service, to_service)) = fake_upstream("SERVICE").await else {
+            return;
+        };
+        let config = || {
+            let mut config = Config::for_test(format!("http://127.0.0.1:{provider}"), false);
+            config.service = Some(Service {
+                name: "images".to_string(),
+                upstream: format!("http://127.0.0.1:{service}"),
+                paths: vec!["/v1/images/generations".to_string()],
+            });
+            config
+        };
+        // Under the provider's `/v1/` too, but one of the service's own.
+        let request = "POST /v1/images/generations HTTP/1.1\r\nHost: x\r\n\
+                       Authorization: Bearer from-agent\r\nContent-Length: 2\r\n\r\nhi";
+        let reply = send(config(), 0, request).await;
+        assert!(reply.ends_with("\r\n\r\nSERVICE"), "{reply}");
+        let request = "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi";
+        let reply = send(config(), 0, request).await;
+        assert!(reply.ends_with("\r\n\r\nPROVIDER"), "{reply}");
+
+        let to_service = to_service.lock().unwrap().clone();
+        assert_eq!(to_service.len(), 1, "{to_service:?}");
+        assert!(
+            to_service[0].starts_with("POST /v1/images/generations "),
+            "{}",
+            to_service[0]
+        );
+        assert!(to_service[0].ends_with("\r\n\r\nhi"), "{}", to_service[0]);
+        assert!(!to_service[0].contains("Authorization"), "{}", to_service[0]);
+        let to_provider = to_provider.lock().unwrap().clone();
+        assert_eq!(to_provider.len(), 1, "{to_provider:?}");
+        assert!(
+            to_provider[0].contains("Authorization: Bearer REAL-KEY"),
+            "{}",
+            to_provider[0]
+        );
     }
 
     #[tokio::test]

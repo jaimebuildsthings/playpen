@@ -12,6 +12,8 @@ pub(crate) struct Opts {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) internet: bool,
+    /// Let the agent make images with the image server on this Mac.
+    pub(crate) images: bool,
     /// Let the agent push to this repo and use `gh` on it.
     pub(crate) github: bool,
     /// Work on a folder of repos at once: its name under `root`, or a path.
@@ -116,6 +118,7 @@ fn run_args(harnesses: &[String], providers: &[String], local: &str, groups: &[S
         .chain(flags)
         .chain([
             flag("internet", "Allow public internet access for this run"),
+            flag("images", "Let the agent make images with the image server on this Mac"),
             flag("github", "Let the agent commit, push and use `gh` on this repo"),
             flag("rebuild", "Rebuild the images first"),
             flag("shell", "Start bash in the same sandbox instead of the harness"),
@@ -217,6 +220,7 @@ fn run_opts(matches: &ArgMatches, harnesses: &[String], providers: &[String], gr
         provider: provider.cloned(),
         model: provider.and_then(|name| matches.get_one::<String>(name).cloned()),
         internet: matches.get_flag("internet"),
+        images: matches.get_flag("images"),
         github: matches.get_flag("github"),
         org: matches.get_one::<String>("org").cloned(),
         rebuild: matches.get_flag("rebuild"),
@@ -346,7 +350,7 @@ mod tests {
     fn builtin_names_cover_flags_and_subcommands() {
         let names = builtin_names();
         for name in [
-            "internet", "shell", "org", "persist", "help", "version", "scratch", "build", "config",
+            "internet", "images", "shell", "org", "persist", "help", "version", "scratch", "build", "config",
         ] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }

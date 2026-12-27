@@ -26,7 +26,7 @@ use crate::signals::{self, check_interrupted};
 use crate::tasks;
 use crate::template::{fill_text, model_vars, render};
 use crate::ui;
-use crate::{hex, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
+use crate::{hex, API_PORT, GATEWAY_HOST, PROXY_PORT, RAW_REPO};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::IsTerminal;
@@ -100,6 +100,9 @@ struct Summary<'a> {
     cloud: bool,
     internet: bool,
     github: Option<&'a str>,
+    /// With `--images`: the image server's name, and why it is not up, if it
+    /// is not.
+    images: Option<(&'a str, Option<&'a str>)>,
     packages: &'a [String],
     tools: &'a [String],
     hidden: &'a [secrets::Hidden],
@@ -188,17 +191,36 @@ fn summary_rows(run: &Summary) -> Vec<ui::Row> {
             Row::safe("Persistence", "kept, in the repos"),
         ],
     });
-    rows.push(if run.internet {
-        Row::risky("Network", "INTERNET: the public internet")
-    } else if run.cloud {
-        Row::safe("Network", format!("the {} API only", run.provider))
-    } else {
-        Row::safe("Network", format!("OFFLINE: {} on this Mac only", run.provider))
+    let image_server = run.images.map(|(name, _)| name);
+    rows.push(match (run.internet, run.cloud, image_server) {
+        (true, _, None) => Row::risky("Network", "INTERNET: the public internet"),
+        (true, _, Some(images)) => Row::risky(
+            "Network",
+            format!("INTERNET: the public internet, and {images} on this Mac"),
+        ),
+        (false, true, None) => Row::safe("Network", format!("the {} API only", run.provider)),
+        (false, true, Some(images)) => Row::safe(
+            "Network",
+            format!("the {} API and {images} on this Mac only", run.provider),
+        ),
+        (false, false, None) => Row::safe("Network", format!("OFFLINE: {} on this Mac only", run.provider)),
+        (false, false, Some(images)) => Row::safe(
+            "Network",
+            format!("OFFLINE: {} and {images} on this Mac only", run.provider),
+        ),
     });
     rows.push(match run.github {
         Some(repo) => Row::risky("GitHub", format!("ON: can push to {repo}")),
         None => Row::safe("GitHub", "off"),
     });
+    match run.images {
+        Some((name, None)) => rows.push(Row::new("Images", format!("{name} on this Mac, with `pen-image`"))),
+        Some((_, Some(down))) => {
+            let lines: Vec<&str> = down.lines().map(str::trim).collect();
+            rows.push(Row::risky("Images", lines.join("\n")));
+        }
+        None => {}
+    }
     if !run.packages.is_empty() {
         rows.push(Row::new("Packages", run.packages.join(", ")));
     }
@@ -588,6 +610,15 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         None
     };
     let github_repo = github_app.as_ref().map(github::App::repo);
+    let image_server = if opts.images {
+        let server = providers.images.as_ref();
+        Some(server.ok_or_else(|| fail!("--images: providers.toml has no [images] table."))?)
+    } else {
+        None
+    };
+    // Not a reason to stop: the agent can work without it, and the user can
+    // start it later.
+    let image_server_down = image_server.and_then(|server| server.down());
     let mut visible = Vec::new();
     if !on_volume {
         for dir in &git_dirs {
@@ -630,6 +661,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         cloud: provider.cloud,
         internet: opts.internet,
         github: github_repo.as_deref(),
+        images: image_server.map(|server| (server.name.as_str(), image_server_down.as_deref())),
         packages: &packages,
         tools: &tools,
         hidden: &hidden,
@@ -704,6 +736,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
     if opts.github {
         env.extend(git_env(&github::identity(&git_dirs[0])));
     }
+    if image_server.is_some() {
+        // Where `pen-image` asks.
+        env.insert(
+            "PLAYPEN_IMAGES".to_string(),
+            format!("http://{GATEWAY_HOST}:{API_PORT}/v1/images"),
+        );
+    }
 
     let mut gateway_config = serde_json::json!({
         "route": {
@@ -718,6 +757,13 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
         "internet": opts.internet,
         "tasks": tasks::available(),
     });
+    if let Some(server) = image_server {
+        gateway_config["service"] = serde_json::json!({
+            "name": server.name,
+            "upstream": server.upstream,
+            "paths": server.paths,
+        });
+    }
     drop(key);
 
     signals::watch();
@@ -795,6 +841,7 @@ pub(crate) fn run(opts: &Opts, conf: &Conf, providers: &Providers) -> Res<i32> {
             folder: &folder,
             internet: opts.internet,
             github: github_repo.as_deref(),
+            images: image_server.is_some(),
             tasks: tasks::available(),
             tools: &tools,
         };
@@ -913,6 +960,7 @@ mod tests {
             cloud: false,
             internet: false,
             github: None,
+            images: None,
             packages: &[],
             tools: &[],
             hidden: &[],
@@ -1005,6 +1053,47 @@ mod tests {
             context(16384, ContextSource::Config, Some(65536)),
             "Context!: 16,384 tokens (from config: llamacpp.context_window; the server runs with 65,536)"
         );
+    }
+
+    #[test]
+    fn the_summary_names_the_image_server_and_says_when_it_is_down() {
+        let with = |images, cloud, internet| {
+            lines(&Summary {
+                images: Some(images),
+                cloud,
+                internet,
+                ..summary(Workspace::Repo(Path::new("/r")))
+            })
+        };
+        let up = with(("sd-server", None), false, false);
+        assert!(
+            up.contains(&"Network+: OFFLINE: llamacpp and sd-server on this Mac only".to_string()),
+            "{up:?}"
+        );
+        assert!(
+            up.contains(&"Images: sd-server on this Mac, with `pen-image`".to_string()),
+            "{up:?}"
+        );
+        let down = with(
+            ("sd-server", Some("sd-server isn't running.\n  Start it.")),
+            true,
+            false,
+        );
+        assert!(
+            down.contains(&"Network+: the llamacpp API and sd-server on this Mac only".to_string()),
+            "{down:?}"
+        );
+        assert!(
+            down.contains(&"Images!: sd-server isn't running.\nStart it.".to_string()),
+            "{down:?}"
+        );
+        let internet = with(("sd-server", None), false, true);
+        assert!(
+            internet.contains(&"Network!: INTERNET: the public internet, and sd-server on this Mac".to_string()),
+            "{internet:?}"
+        );
+        let none = lines(&summary(Workspace::Repo(Path::new("/r"))));
+        assert!(!none.iter().any(|row| row.contains("sd-server")), "{none:?}");
     }
 
     #[test]

@@ -6,6 +6,9 @@ on the agent's closed network and on one with a way out.
 - **Port 8080:** forwards model API calls to the one selected provider, on
   that provider's allowed paths only, and adds the provider key. Anything
   else gets a 403.
+- **With a service (`--images`):** port 8080 also forwards the service's own
+  paths, such as an image server's, to it, as they are and with no key. They
+  are matched before the provider's.
 - **Port 3128, only with `--internet`:** an HTTP/HTTPS proxy that refuses
   every destination that isn't a public IPv4 address.
 - **With `--github`:** port 3128 accepts HTTPS (`CONNECT` on port 443) to

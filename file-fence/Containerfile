@@ -14,6 +14,9 @@ RUN arch=$(uname -m | sed 's/aarch64/arm64/; s/x86_64/amd64/') \
  && cp /src/target/release/file-fence /out/file-fence \
  && ln -s ../file-fence /out/bin/gh \
  && ln -s ../file-fence /out/bin/pen-task
+# `pen-image`, for --images runs: a script, run by the agent image's bash.
+COPY pen-image /out/bin/pen-image
+RUN chmod 755 /out/bin/pen-image
 
 FROM scratch
 COPY --from=build /out/ /
